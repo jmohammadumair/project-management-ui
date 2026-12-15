@@ -17,7 +17,8 @@ server:
           url: https://ui5.sap.com
         backend:
           - path: /browse
-            url: https://ed5141e1trial-dev-project-management-capm-srv.cfapps.us10-001.hana.ondemand.com/
+            url: http://localhost:4004
+            # url: https://ed5141e1trial-dev-project-management-capm-srv.cfapps.us10-001.hana.ondemand.com/
     - name: fiori-tools-appreload
       afterMiddleware: compression
       configuration:

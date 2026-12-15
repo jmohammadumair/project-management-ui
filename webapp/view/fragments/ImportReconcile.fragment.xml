@@ -1,0 +1,50 @@
+<core:FragmentDefinition
+    xmlns="sap.m"
+    xmlns:core="sap.ui.core"
+    xmlns:layout="sap.ui.layout">
+
+    <Dialog id="ImportReconcileDialog" title="Resolve Import Data" contentWidth="30rem" class="sapUiContentPadding" stretch="{device>/system/phone}">
+        <content>
+            <VBox class="sapUiSmallMargin">
+
+                <Text text="This file has modules or employees not yet known to this project. Review before importing." class="lightText sapUiSmallMarginBottom" />
+
+                <VBox visible="{= ${/importReconcile/modules}.length > 0 }" class="sapUiSmallMarginBottom">
+                    <Label text="New Modules Found" class="customLabel" />
+                    <Text text="These will be added to this project's Required Modules if checked." class="lightText italicText textXs sapUiTinyMarginBottom" />
+                    <VBox items="{/importReconcile/modules}">
+                        <HBox alignItems="Center" class="sapUiTinyMarginBottom">
+                            <CheckBox selected="{add}" class="sapUiTinyMarginEnd" />
+                            <Text text="{module}" class="boldText" />
+                        </HBox>
+                    </VBox>
+                </VBox>
+
+                <VBox visible="{= ${/importReconcile/employees}.length > 0 }">
+                    <Label text="Unmatched Employees" class="customLabel" />
+                    <Text text="These names didn't match anyone in Resources. Map each to an existing resource, or leave as Skip." class="lightText italicText textXs sapUiTinyMarginBottom" />
+                    <VBox items="{/importReconcile/employees}">
+                        <HBox alignItems="Center" class="sapUiTinyMarginBottom" width="100%">
+                            <Text text="{name}" class="boldText sapUiTinyMarginEnd" width="10rem" />
+                            <Select selectedKey="{resourceId}" items="{path: '/importReconcile/resourceOptions', templateShareable: true}" forceSelection="false" width="100%" class="forceWhiteSelect">
+                                <layoutData>
+                                    <FlexItemData growFactor="1" />
+                                </layoutData>
+                                <core:Item key="{id}" text="{name}" />
+                            </Select>
+                        </HBox>
+                    </VBox>
+                </VBox>
+
+            </VBox>
+        </content>
+        <footer>
+            <Toolbar>
+                <ToolbarSpacer />
+                <Button text="Continue Import" press="onConfirmImportReconcile" class="customPrimaryBtn" />
+                <Button text="Cancel Import" press="onCancelImportReconcile" class="customCancelBtn" />
+            </Toolbar>
+        </footer>
+    </Dialog>
+
+</core:FragmentDefinition>

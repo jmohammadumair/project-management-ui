@@ -31,7 +31,8 @@ server:
         ignoreCertErrors: true # Ignore TLS certificate errors for local dev
         backend:
           - path: /browse
-            url: https://ed5141e1trial-dev-project-management-capm-srv.cfapps.us10-001.hana.ondemand.com
+            url: http://localhost:4004
+            # url: https://ed5141e1trial-dev-project-management-capm-srv.cfapps.us10-001.hana.ondemand.com
     - name: sap-fe-mockserver
       beforeMiddleware: csp
       configuration:

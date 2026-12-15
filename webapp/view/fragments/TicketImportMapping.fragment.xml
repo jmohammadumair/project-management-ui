@@ -1,0 +1,83 @@
+<core:FragmentDefinition
+    xmlns="sap.m"
+    xmlns:core="sap.ui.core"
+    xmlns:layout="sap.ui.layout">
+
+    <Dialog id="TicketImportMappingDialog" title="Ticket Import Mapping" contentWidth="34rem" class="sapUiContentPadding" stretch="{device>/system/phone}">
+        <content>
+            <VBox class="sapUiSmallMargin">
+
+                <Text text="Match each ticket field to a column from the sample file. This mapping will be used whenever tickets are imported for this project." class="lightText sapUiSmallMarginBottom" />
+
+                <layout:Grid defaultSpan="L6 M6 S12" class="sapUiSmallMarginBottom">
+                    <VBox>
+                        <Label text="Date" class="customLabel" />
+                        <Select selectedKey="{/ticketImportMapping/date}" items="{path: '/ticketImportHeaderOptions', templateShareable: true}" forceSelection="false" width="100%" class="forceWhiteSelect">
+                            <core:Item key="{key}" text="{text}" />
+                        </Select>
+                    </VBox>
+                    <VBox>
+                        <Label text="Ticket No / Ref" class="customLabel" />
+                        <Select selectedKey="{/ticketImportMapping/ticketNo}" items="{path: '/ticketImportHeaderOptions', templateShareable: true}" forceSelection="false" width="100%" class="forceWhiteSelect">
+                            <core:Item key="{key}" text="{text}" />
+                        </Select>
+                    </VBox>
+                </layout:Grid>
+
+                <layout:Grid defaultSpan="L6 M6 S12" class="sapUiSmallMarginBottom">
+                    <VBox>
+                        <Label text="Module" class="customLabel" />
+                        <Select selectedKey="{/ticketImportMapping/module}" items="{path: '/ticketImportHeaderOptions', templateShareable: true}" forceSelection="false" width="100%" class="forceWhiteSelect">
+                            <core:Item key="{key}" text="{text}" />
+                        </Select>
+                    </VBox>
+                    <VBox>
+                        <Label text="Description" class="customLabel" />
+                        <Select selectedKey="{/ticketImportMapping/description}" items="{path: '/ticketImportHeaderOptions', templateShareable: true}" forceSelection="false" width="100%" class="forceWhiteSelect">
+                            <core:Item key="{key}" text="{text}" />
+                        </Select>
+                    </VBox>
+                </layout:Grid>
+
+                <layout:Grid defaultSpan="L6 M6 S12" class="sapUiSmallMarginBottom">
+                    <VBox>
+                        <Label text="Assign" class="customLabel" />
+                        <Select selectedKey="{/ticketImportMapping/resource}" items="{path: '/ticketImportHeaderOptions', templateShareable: true}" forceSelection="false" width="100%" class="forceWhiteSelect">
+                            <core:Item key="{key}" text="{text}" />
+                        </Select>
+                    </VBox>
+                </layout:Grid>
+
+                <layout:Grid defaultSpan="L4 M4 S12" class="sapUiSmallMarginBottom">
+                    <VBox>
+                        <Label text="Planned Hours" class="customLabel" />
+                        <Select selectedKey="{/ticketImportMapping/hours}" items="{path: '/ticketImportHeaderOptions', templateShareable: true}" forceSelection="false" width="100%" class="forceWhiteSelect">
+                            <core:Item key="{key}" text="{text}" />
+                        </Select>
+                    </VBox>
+                    <VBox>
+                        <Label text="Priority" class="customLabel" />
+                        <Select selectedKey="{/ticketImportMapping/priority}" items="{path: '/ticketImportHeaderOptions', templateShareable: true}" forceSelection="false" width="100%" class="forceWhiteSelect">
+                            <core:Item key="{key}" text="{text}" />
+                        </Select>
+                    </VBox>
+                    <VBox>
+                        <Label text="Status" class="customLabel" />
+                        <Select selectedKey="{/ticketImportMapping/status}" items="{path: '/ticketImportHeaderOptions', templateShareable: true}" forceSelection="false" width="100%" class="forceWhiteSelect">
+                            <core:Item key="{key}" text="{text}" />
+                        </Select>
+                    </VBox>
+                </layout:Grid>
+
+            </VBox>
+        </content>
+        <footer>
+            <Toolbar>
+                <ToolbarSpacer />
+                <Button text="Save Mapping" press="onConfirmTicketImportMapping" class="customPrimaryBtn" />
+                <Button text="Cancel" press="onCancelTicketImportMapping" class="customCancelBtn" />
+            </Toolbar>
+        </footer>
+    </Dialog>
+
+</core:FragmentDefinition>

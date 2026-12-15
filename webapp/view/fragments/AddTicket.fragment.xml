@@ -3,7 +3,7 @@
     xmlns:core="sap.ui.core"
     xmlns:layout="sap.ui.layout">
 
-    <Dialog id="AddTicketDialog" title="Add Ticket" contentWidth="34rem" class="sapUiContentPadding" stretch="{device>/system/phone}">
+    <Dialog id="AddTicketDialog" title="Add Ticket" contentWidth="34rem" contentHeight="34rem" verticalScrolling="true" class="sapUiContentPadding" stretch="{device>/system/phone}">
         <content>
             <VBox class="sapUiSmallMargin">
 
@@ -42,24 +42,32 @@
                     </Select>
                 </VBox>
 
-                <layout:Grid defaultSpan="L6 M6 S12" class="sapUiSmallMarginBottom">
-                    <VBox>
-                        <Label text="Assign" class="customLabel" required="true" />
-                        <Select selectedKey="{/newTicket/resourceId}" items="{path: '/resources', templateShareable: true}" forceSelection="false" width="100%" class="forceWhiteSelect">
-                            <core:Item key="{id}" text="{name}" />
-                        </Select>
-                    </VBox>
-                    <VBox>
-                        <Label text="Re-Assign" class="customLabel" />
-                        <Select selectedKey="{/newTicket/onBehalfOfId}" items="{path: '/resources', templateShareable: true}" forceSelection="false" width="100%" class="forceWhiteSelect">
-                            <core:Item key="{id}" text="{name}" />
-                        </Select>
-                    </VBox>
-                </layout:Grid>
-
                 <VBox class="sapUiSmallMarginBottom" width="100%">
                     <Label text="Planned Hours" class="customLabel" />
                     <Input value="{/newTicket/hours}" type="Number" placeholder="e.g. 8" width="100%" class="customInput" />
+                </VBox>
+
+                <Label text="Assignees" class="customLabel" required="true" />
+                <Text text="Select everyone working this ticket, then set each person's share of the Planned Hours (must total 100%). Optionally hand off part of a share to someone else." class="lightText italicText textXs sapUiTinyMarginBottom" />
+                <MultiComboBox items="{path: '/resources', templateShareable: true}" selectedKeys="{/newTicket/assigneeIds}" selectionChange="onNewTicketAssigneesChange" placeholder="Select assignees" width="100%" class="forceWhiteSelect sapUiTinyMarginBottom">
+                    <core:Item key="{id}" text="{name}" />
+                </MultiComboBox>
+                <VBox items="{path: '/newTicket/selectedAssignees', templateShareable: true}" class="sapUiSmallMarginBottom">
+                    <VBox class="sapUiTinyMarginBottom" style="border-bottom: 1px solid #e5e7eb; padding-bottom: 0.5rem;">
+                        <Text text="{resourceName}" class="boldText" />
+                        <HBox alignItems="Center" class="sapUiTinyMarginTop">
+                            <VBox class="sapUiTinyMarginEnd" width="6rem">
+                                <Label text="Share %" class="customLabel textXs" />
+                                <Input value="{percent}" type="Number" placeholder="e.g. 50" class="customInput" />
+                            </VBox>
+                            <VBox width="100%">
+                                <Label text="Reassign To" class="customLabel textXs" />
+                                <Select selectedKey="{reassignedToId}" items="{path: '/reassignTargetOptions', templateShareable: true}" forceSelection="false" width="100%" class="forceWhiteSelect">
+                                    <core:Item key="{id}" text="{name}" />
+                                </Select>
+                            </VBox>
+                        </HBox>
+                    </VBox>
                 </VBox>
 
                 <Label text="Ticket Description" class="customLabel" required="true" />

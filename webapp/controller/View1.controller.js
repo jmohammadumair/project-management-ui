@@ -12,6 +12,23 @@ sap.ui.define([
     return Controller.extend("projectmanagement.controller.View1", {
         _customRolesStorageKey: "customRoles",
 
+        // Target fields for the Tickets Allocation import mapping dialog. `headerField` is the
+        // matching column on the TicketImportTemplates entity used to persist a project's confirmed
+        // mapping; `aliases` are the legacy auto-match candidates used only as a default guess.
+        _TICKET_IMPORT_FIELDS: [
+            { key: "date", label: "Date", headerField: "dateHeader", aliases: ["Date", "Created At", "date", "Date Ref", "Date Logged", "Created", "Opened"] },
+            { key: "module", label: "Module", headerField: "moduleHeader", aliases: ["Module", "Area", "Category", "module", "Module Name", "Task type", "Assignment group"] },
+            { key: "ticketNo", label: "Ticket No / Ref", headerField: "ticketNoHeader", aliases: ["Ticket No", "Ticket Ref", "Reference", "ID", "ticketNo", "Ticket #", "Number"] },
+            { key: "description", label: "Description", headerField: "descriptionHeader", aliases: ["Description", "Descrption", "Ticket Description", "Summary", "Details", "description", "Subject", "Desc", "Task Description", "Ticket Desc", "Short Description"] },
+            { key: "resource", label: "Assign", headerField: "resourceHeader", aliases: ["Resource", "Employee", "Assigned To", "Owner", "resource", "Assigned Resource", "Assign", "Assigned to"] },
+            // "Re-Assign" (onBehalfOf) is intentionally not mapped during import — reassigning a
+            // ticket is a follow-up action taken after import (Edit Ticket dialog), not something
+            // that should be silently guessed from an uploaded column.
+            { key: "hours", label: "Planned Hours", headerField: "hoursHeader", aliases: ["Hours", "Planned Hour", "Planned Hours", "Estimate", "Time", "hours"] },
+            { key: "priority", label: "Priority", headerField: "priorityHeader", aliases: ["Priority"] },
+            { key: "status", label: "Status", headerField: "statusHeader", aliases: ["Status", "State"] }
+        ],
+
         _getODataModel: function () {
             const oComp = this.getOwnerComponent();
             // Use getModel() with no args to avoid "sModelName must be a string or omitted" when "" is not accepted
@@ -28,6 +45,23 @@ sap.ui.define([
                 });
             }
             return oContext;
+        },
+
+        // Resolves an OData V4 context for a single entity by key, via a list binding.
+        // NOTE: bindContext("/Entity(key)").getBoundContext() must NOT be used for this — on a
+        // freshly created context binding getBoundContext() is undefined until the binding
+        // resolves, so the setProperty() call that followed threw a TypeError that the caller's
+        // catch swallowed into a console line. That is why ticket status / assignee progress
+        // writes silently never reached the backend. This mirrors the pattern in
+        // onSaveEditTicket, which does persist correctly.
+        _findEntityContextById: async function (oODataModel, sEntitySet, sId) {
+            if (!sId) return null;
+            const oListBinding = oODataModel.bindList("/" + sEntitySet);
+            const aContexts = await oListBinding.requestContexts(0, 5000);
+            return aContexts.find(function (oCtx) {
+                const o = oCtx.getObject ? oCtx.getObject() : {};
+                return o && (String(o.ID) === String(sId) || String(o.id) === String(sId));
+            }) || null;
         },
 
         _repairLegacyTicketWorkLogs: async function (oODataModel, aWorkLogs, aTickets) {
@@ -147,8 +181,6 @@ sap.ui.define([
                 tickets: [],
                 ticketsForSelectedProject: [],
                 ticketsSelectedProjectId: "",
-                ticketsHasDynamicTemplate: false,
-                ticketsDynamicRows: [],
                 newTicket: { date: "", module: "", ticketNo: "", description: "", resourceId: "", onBehalfOfId: "", hours: "" },
 
                 analytics: {
@@ -159,14 +191,16 @@ sap.ui.define([
                     showNewTemplate: false,
                     newTemplateName: "New Custom Template",
                     editingTemplatePath: null,
-                    editingTemplateId: null,
-                    creatingNewTicketTemplate: false,
-                    newTicketTemplateName: "",
-                    newTicketTemplateItems: []
+                    editingTemplateId: null
                 },
 
                 templates: [],
-                ticketTemplates: [],
+                ticketImportTemplates: [],
+                ticketImportMapping: {},
+                ticketImportHeaderOptions: [],
+                ticketAssignments: [],
+                reassignTargetOptions: [],
+                importReconcile: { pending: null, modules: [], employees: [], resourceOptions: [] },
 
                 wbsTasks: [],
                 wbsTasksForSelectedProject: [],
@@ -200,7 +234,10 @@ sap.ui.define([
 
             const loadList = async (sPath) => {
                 const oListBinding = oODataModel.bindList(sPath);
-                const aContexts = await oListBinding.requestContexts();
+                // Without an explicit length, requestContexts() only returns the binding's default
+                // page (100 rows), silently truncating once an entity set grows past that — request a
+                // generously large page instead so every row actually loads into the app.
+                const aContexts = await oListBinding.requestContexts(0, 10000);
                 return aContexts.map((oCtx) => oCtx.getObject());
             };
 
@@ -218,8 +255,8 @@ sap.ui.define([
                     aWorkLogsRaw,
                     aEDiaryViewRaw,
                     aTicketsRaw,
-                    aTicketTemplatesRaw,
-                    aTicketTemplateItemsRaw
+                    aTicketImportTemplatesRaw,
+                    aTicketAssignmentsRaw
                 ] = await Promise.all([
                     loadList("/Projects"),
                     loadList("/Resources"),
@@ -233,8 +270,8 @@ sap.ui.define([
                     loadList("/WorkLogs"),
                     loadList("/EDiaryView").catch(() => []),
                     loadList("/Tickets").catch(() => []),
-                    loadList("/TicketTemplates").catch(() => []),
-                    loadList("/TicketTemplateItems").catch(() => [])
+                    loadList("/TicketImportTemplates").catch(() => []),
+                    loadList("/TicketAssignments").catch(() => [])
                 ]);
 
                 const mProjRolesByProject = {};
@@ -278,7 +315,6 @@ sap.ui.define([
                         startDate: p.startDate,
                         endDate: p.endDate,
                         templateId: mProjectTemplateMap[p.ID] || "",
-                        ticketTemplateId: p.ticketTemplate_ID || "",
                         requiredRoles: mProjRolesByProject[p.ID] || []
                     };
                 });
@@ -359,31 +395,6 @@ sap.ui.define([
                     };
                 });
 
-                // --- Assemble Ticket Templates with nested items ---
-                const mItemsByTicketTemplate = {};
-                aTicketTemplateItemsRaw.forEach((it) => {
-                    const sTplId = it.template_ID;
-                    if (!sTplId) return;
-                    if (!mItemsByTicketTemplate[sTplId]) mItemsByTicketTemplate[sTplId] = [];
-                    mItemsByTicketTemplate[sTplId].push({
-                        id: it.ID,
-                        module: it.module,
-                        defaultPriority: it.defaultPriority || 'Medium',
-                        defaultHours: it.defaultHours,
-                        descriptionTemplate: it.descriptionTemplate,
-                        sequence: it.sequence
-                    });
-                });
-
-                const aTicketTemplates = aTicketTemplatesRaw.map((t) => {
-                    const items = (mItemsByTicketTemplate[t.ID] || []).sort((a, b) => (a.sequence || 0) - (b.sequence || 0));
-                    return {
-                        id: t.ID,
-                        name: t.name,
-                        items: items
-                    };
-                });
-
                 // --- Map WBSTasks to local format ---
                 const aWbsTasks = aWbsTasksRaw.map((w) => {
                     return {
@@ -461,11 +472,31 @@ sap.ui.define([
                 );
                 console.groupEnd();
 
+                // --- Map Ticket Assignments (additional employees working a ticket alongside
+                // the primary resource/onBehalfOf fields above) ---
+                const aTicketAssignments = aTicketAssignmentsRaw.map(a => {
+                    const res = aResources.find(r => r.id === a.resource_ID);
+                    const reassignedRes = aResources.find(r => r.id === a.reassignedTo_ID);
+                    return {
+                        id: a.ID,
+                        ticketId: a.ticket_ID || '',
+                        resourceId: a.resource_ID || '',
+                        resourceName: res ? res.name : '',
+                        hours: a.hours || 0,
+                        percent: a.percent != null ? a.percent : null,
+                        status: a.status || 'Active',
+                        progress: a.progress || 'Not Started',
+                        reassignedToId: a.reassignedTo_ID || '',
+                        reassignedToName: reassignedRes ? reassignedRes.name : ''
+                    };
+                });
+
                 // --- Map Tickets ---
                 const aTickets = aTicketsRaw.map(t => {
                     const proj = aProjects.find(p => p.id === t.project_ID);
                     const res = aResources.find(r => r.id === t.resource_ID);
                     const onBehalf = aResources.find(r => r.id === t.onBehalfOf_ID);
+                    const aActiveAssignments = aTicketAssignments.filter(a => a.ticketId === t.ID && a.status !== 'Removed');
                     return {
                         id: t.ID,
                         projectId: t.project_ID || '',
@@ -480,7 +511,13 @@ sap.ui.define([
                         resourceId: t.resource_ID || '',
                         resourceName: res ? res.name : '',
                         onBehalfOfId: t.onBehalfOf_ID || '',
-                        onBehalfOfName: onBehalf ? onBehalf.name : ''
+                        onBehalfOfName: onBehalf ? onBehalf.name : '',
+                        assignmentCount: aActiveAssignments.length,
+                        assignmentNames: aActiveAssignments.map(a => a.resourceName).filter(Boolean).join(', '),
+                        reassignmentSummary: aActiveAssignments
+                            .filter(a => a.reassignedToId)
+                            .map(a => a.resourceName + ' → ' + a.reassignedToName)
+                            .join(', ')
                     };
                 });
 
@@ -495,7 +532,8 @@ sap.ui.define([
                 oViewModel.setProperty("/workLogs", aWorkLogs);
                 oViewModel.setProperty("/eDiaryView", aEDiaryView);
                 oViewModel.setProperty("/tickets", aTickets);
-                oViewModel.setProperty("/ticketTemplates", aTicketTemplates);
+                oViewModel.setProperty("/ticketImportTemplates", aTicketImportTemplatesRaw);
+                oViewModel.setProperty("/ticketAssignments", aTicketAssignments);
 
                 this._calculateAnalytics();
                 this._computeWbsTasks();
@@ -693,8 +731,7 @@ sap.ui.define([
             });
             const newId = `P${String(maxId + 1).padStart(3, '0')}`;
             oModel.setProperty("/editingProjectId", null);
-            oModel.setProperty("/newProject", { id: newId, name: "", budget: null, startDate: "", endDate: "", requiredRoles: [], templateId: "", ticketTemplateId: "" });
-            this._resetTicketTemplateDraft();
+            oModel.setProperty("/newProject", { id: newId, name: "", budget: null, startDate: "", endDate: "", requiredRoles: [], templateId: "", ticketImportMapping: {} });
             this._openDialog("CreateProject");
         },
 
@@ -709,130 +746,13 @@ sap.ui.define([
                     itemCopy.templateId = mMap[itemCopy.id] || "";
                 } catch (ignore) { }
             }
+            // Pre-load this project's saved ticket import mapping (if any) as the edit draft
+            itemCopy.ticketImportMapping = this._getTicketImportMappingForProject(itemCopy.id) || {};
             // Store original template ID to detect changes on save
             oModel.setProperty("/editingOriginalTemplateId", itemCopy.templateId || "");
             oModel.setProperty("/editingProjectId", itemCopy.id);
             oModel.setProperty("/newProject", itemCopy);
-            this._resetTicketTemplateDraft();
             this._openDialog("CreateProject");
-        },
-
-        // --- Ticket Template Logic (managed inline from the Create/Edit Project dialog) ---
-        _generateUuid: function () {
-            if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
-            return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
-                const r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);
-                return v.toString(16);
-            });
-        },
-
-        _resetTicketTemplateDraft: function () {
-            const oModel = this.getView().getModel();
-            oModel.setProperty("/uiState/creatingNewTicketTemplate", false);
-            oModel.setProperty("/uiState/newTicketTemplateName", "");
-            oModel.setProperty("/uiState/newTicketTemplateItems", []);
-        },
-
-        onAddNewTicketTemplate: function () {
-            const oModel = this.getView().getModel();
-            oModel.setProperty("/uiState/creatingNewTicketTemplate", true);
-            oModel.setProperty("/uiState/newTicketTemplateName", "");
-            oModel.setProperty("/uiState/newTicketTemplateItems", [{ module: "", defaultPriority: "Medium", defaultHours: 8 }]);
-        },
-
-        onCancelNewTicketTemplate: function () {
-            this._resetTicketTemplateDraft();
-        },
-
-        onAddTicketTemplateItem: function () {
-            const oModel = this.getView().getModel();
-            const aItems = oModel.getProperty("/uiState/newTicketTemplateItems") || [];
-            aItems.push({ module: "", defaultPriority: "Medium", defaultHours: 8 });
-            oModel.setProperty("/uiState/newTicketTemplateItems", aItems);
-        },
-
-        onRemoveTicketTemplateItem: function (oEvent) {
-            const path = oEvent.getSource().getBindingContext().getPath();
-            const idx = parseInt(path.split("/").pop());
-            const oModel = this.getView().getModel();
-            const aItems = oModel.getProperty("/uiState/newTicketTemplateItems");
-            aItems.splice(idx, 1);
-            oModel.setProperty("/uiState/newTicketTemplateItems", aItems);
-        },
-
-        onImportTicketTemplateCSV: function () {
-            this.byId("ticketTemplateFileUploader").clear();
-            const oInput = this.byId("ticketTemplateFileUploader").getFocusDomRef();
-            if (oInput) oInput.click();
-        },
-
-        onImportTicketTemplateExcelFile: function (oEvent) {
-            const oFile = oEvent.getParameter("files") && oEvent.getParameter("files")[0];
-            if (!oFile) {
-                MessageToast.show("No file selected.");
-                return;
-            }
-
-            const oModel = this.getView().getModel();
-            if (!oModel.getProperty("/uiState/creatingNewTicketTemplate")) {
-                oModel.setProperty("/uiState/creatingNewTicketTemplate", true);
-                oModel.setProperty("/uiState/newTicketTemplateName", oFile.name.replace(/\.(csv|xlsx|xls)$/i, ""));
-                oModel.setProperty("/uiState/newTicketTemplateItems", []);
-            }
-
-            this._loadXLSXLibrary().then((XLSX) => {
-                const reader = new FileReader();
-                reader.onload = (e) => {
-                    try {
-                        const data = new Uint8Array(e.target.result);
-                        const workbook = XLSX.read(data, { type: 'array' });
-                        const worksheet = workbook.Sheets[workbook.SheetNames[0]];
-                        const json = XLSX.utils.sheet_to_json(worksheet, { raw: false, defval: "" });
-
-                        if (!json || json.length === 0) {
-                            MessageToast.show("The file is empty or could not be parsed.");
-                            return;
-                        }
-
-                        const aExisting = oModel.getProperty("/uiState/newTicketTemplateItems") || [];
-                        const aNewItems = json.map(row => {
-                            const module = this._findColumnValue(row, ["Module", "Area", "Category", "module"]);
-                            const priorityRaw = this._findColumnValue(row, ["Priority", "Default Priority"]);
-                            const hoursRaw = this._findColumnValue(row, ["Hours", "Default Hours", "Hrs"]);
-                            const desc = this._findColumnValue(row, ["Description", "Description Template", "Notes"]);
-
-                            let priority = "Medium";
-                            if (priorityRaw) {
-                                const p = priorityRaw.toLowerCase();
-                                if (p.includes("high")) priority = "High";
-                                else if (p.includes("low")) priority = "Low";
-                            }
-
-                            return {
-                                module: module,
-                                defaultPriority: priority,
-                                defaultHours: parseInt(hoursRaw, 10) || 0,
-                                descriptionTemplate: desc || ""
-                            };
-                        }).filter(it => it.module);
-
-                        if (aNewItems.length === 0) {
-                            MessageToast.show("No rows with a Module column found.");
-                            return;
-                        }
-
-                        oModel.setProperty("/uiState/newTicketTemplateItems", aExisting.filter(it => it.module).concat(aNewItems));
-                        MessageToast.show("Added " + aNewItems.length + " item(s) from file.");
-                    } catch (error) {
-                        sap.m.MessageBox.error("Error reading file. Ensure it's a valid Excel or CSV file.");
-                        console.error("Ticket template import parse error:", error);
-                    }
-                };
-                reader.readAsArrayBuffer(oFile);
-            }).catch(err => {
-                MessageToast.show("Parsing library load failed.");
-                console.error(err);
-            });
         },
 
         onAddRoleToProject: function () {
@@ -887,38 +807,12 @@ sap.ui.define([
                 }
                 localStorage.setItem("projectTemplateMap", JSON.stringify(mProjectTemplateMap));
 
-                // If the user drafted a brand-new Ticket Template inline, create it now (real backend
-                // field — Projects.ticketTemplate_ID) and use its ID; otherwise use whatever was picked
-                // from the existing-templates Select.
-                let sTicketTemplateId = newProj.ticketTemplateId || null;
-                const bCreatingNewTicketTemplate = oModel.getProperty("/uiState/creatingNewTicketTemplate");
-                if (bCreatingNewTicketTemplate) {
-                    const sTplName = (oModel.getProperty("/uiState/newTicketTemplateName") || "").trim();
-                    const aTplItems = (oModel.getProperty("/uiState/newTicketTemplateItems") || []).filter(it => it && it.module);
-                    if (sTplName && aTplItems.length) {
-                        const sNewTplId = this._generateUuid();
-                        this._createEntry(oODataModel, "/TicketTemplates", { ID: sNewTplId, name: sTplName });
-                        aTplItems.forEach((it, idx) => {
-                            this._createEntry(oODataModel, "/TicketTemplateItems", {
-                                template_ID: sNewTplId,
-                                module: (it.module || "").toString().substring(0, 50),
-                                defaultPriority: it.defaultPriority || "Medium",
-                                defaultHours: parseInt(it.defaultHours, 10) || 0,
-                                descriptionTemplate: (it.descriptionTemplate || "").toString().substring(0, 500),
-                                sequence: idx + 1
-                            });
-                        });
-                        sTicketTemplateId = sNewTplId;
-                    }
-                }
-
                 if (editId) {
                     const oCtx = oODataModel.bindContext(sPathProject).getBoundContext();
                     oCtx.setProperty("name", newProj.name);
                     oCtx.setProperty("budget", parseFloat(newProj.budget) || 0);
                     oCtx.setProperty("startDate", this._formatDateForOData(newProj.startDate));
                     oCtx.setProperty("endDate", this._formatDateForOData(newProj.endDate));
-                    oCtx.setProperty("ticketTemplate_ID", sTicketTemplateId || null);
 
                     const aExistingRoles = await this._loadProjectRolesForProject(oODataModel, sProjectId);
                     for (const oRoleCtx of aExistingRoles) {
@@ -940,8 +834,7 @@ sap.ui.define([
                         name: newProj.name,
                         budget: parseFloat(newProj.budget) || 0,
                         startDate: this._formatDateForOData(newProj.startDate),
-                        endDate: this._formatDateForOData(newProj.endDate),
-                        ticketTemplate_ID: sTicketTemplateId || null
+                        endDate: this._formatDateForOData(newProj.endDate)
                     });
                     const requiredRoles = (newProj.requiredRoles || []).filter(r => r && r.role);
                     for (const r of requiredRoles) {
@@ -953,10 +846,14 @@ sap.ui.define([
                     }
                 }
 
+                const oTicketImportMappingDraft = newProj.ticketImportMapping || {};
+                if (this._TICKET_IMPORT_FIELDS.some((oField) => !!oTicketImportMappingDraft[oField.key])) {
+                    this._saveTicketImportMapping(oODataModel, sProjectId, oTicketImportMappingDraft);
+                }
+
                 await oODataModel.submitBatch(BATCH_GROUP);
                 this.byId("CreateProjectDialog").close();
                 MessageToast.show(editId ? "Project Updated" : "Project Saved");
-                this._resetTicketTemplateDraft();
                 await this._loadBackendData();
 
                 // Auto-import template tasks into WBS
@@ -985,6 +882,23 @@ sap.ui.define([
             return aContexts.filter(function (oCtx) {
                 const o = oCtx.getObject ? oCtx.getObject() : {};
                 return o.project_ID === sProjectId;
+            });
+        },
+
+        _loadTicketAssignmentsForTicket: async function (oODataModel, sTicketId) {
+            const oListBinding = oODataModel.bindList("/TicketAssignments");
+            const aContexts = await oListBinding.requestContexts(0, 500);
+            return aContexts.filter(function (oCtx) {
+                const o = oCtx.getObject ? oCtx.getObject() : {};
+                return o.ticket_ID === sTicketId;
+            });
+        },
+
+        _generateUuid: function () {
+            if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID();
+            return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {
+                const r = Math.random() * 16 | 0, v = c === 'x' ? r : (r & 0x3 | 0x8);
+                return v.toString(16);
             });
         },
 
@@ -2535,6 +2449,26 @@ sap.ui.define([
             return "";
         },
 
+        // Same matching logic as _findColumnValue, but returns the matched header string
+        // itself (from aHeaders) rather than a row's cell value. Used to compute the
+        // default guess shown in the ticket import mapping dialog.
+        _findColumnHeader: function (aHeaders, candidates) {
+            for (var i = 0; i < candidates.length; i++) {
+                var candidate = candidates[i].toLowerCase();
+                for (var j = 0; j < aHeaders.length; j++) {
+                    if (aHeaders[j].toLowerCase().trim() === candidate) {
+                        return aHeaders[j];
+                    }
+                }
+            }
+            return "";
+        },
+
+        _getMappedValue: function (row, sHeader) {
+            if (!sHeader) return "";
+            return (row[sHeader] || "").toString().trim();
+        },
+
         _importExcelRows: async function (jsonData, projId) {
             var oModel = this.getView().getModel();
             var projects = oModel.getProperty("/projects") || [];
@@ -2993,19 +2927,24 @@ sap.ui.define([
             const allTickets = oModel.getProperty("/tickets") || [];
             const ticketTimeData = this._getTimeTrackingData();
             const employeeTickets = allTickets
-                .filter(t => t.resourceId === resourceId || t.onBehalfOfId === resourceId)
+                .filter(t => this._getTicketAssignmentStatusForResource(t, resourceId).isAssigned)
                 .map(t => {
-                    let assignmentText = "";
-                    let isLoggingDisabled = false;
+                    const oAssignStatus = this._getTicketAssignmentStatusForResource(t, resourceId);
+                    const assignmentText = oAssignStatus.reallocationText;
+                    const isLoggingDisabled = !oAssignStatus.canLog;
 
-                    if (t.onBehalfOfId === resourceId && t.resourceId !== resourceId) {
-                        const sourceRes = resources.find(r => r.id === t.resourceId);
-                        assignmentText = "Re-assigned from: " + (sourceRes ? sourceRes.name : "Unknown");
-                    } else if (t.resourceId === resourceId && t.onBehalfOfId && t.onBehalfOfId !== resourceId) {
-                        const targetRes = resources.find(r => r.id === t.onBehalfOfId);
-                        assignmentText = "Re-assigned to: " + (targetRes ? targetRes.name : "Unknown");
-                        isLoggingDisabled = true;
-                    }
+                    // This employee's OWN progress on the ticket, not the ticket's shared/aggregate
+                    // status — so one assignee finishing their share doesn't show as Completed for
+                    // every other assignee on the same ticket.
+                    const myProgress = this._getEmployeeTicketProgress(t, resourceId);
+
+                    // This employee's own share of the ticket's planned hours (from TicketAssignments),
+                    // not the ticket's total — falls back to the ticket total for legacy tickets that
+                    // predate multi-assignee shares (no TicketAssignments rows at all). Uses the same
+                    // row-lookup as progress so that work reassigned TO this employee shows that
+                    // person's share, instead of wrongly falling back to the ticket's full hours.
+                    const oMyAssignment = this._findMyTicketAssignmentRow(t, resourceId);
+                    const iMyPlannedHours = oMyAssignment ? oMyAssignment.hours : (t.hours || 0);
 
                     // Sum previously logged hours from WorkLogs (ticket-based)
                     const dbHours = workLogs
@@ -3019,20 +2958,22 @@ sap.ui.define([
                     const startedAt = td.startedAt || null;
 
                     let liveHours = dbHours + unloggedHours;
-                    if (startedAt && t.status === "Working") {
+                    if (startedAt && myProgress === "Working") {
                         liveHours += (Date.now() - startedAt) / 3600000;
                     }
 
                     return {
                         ...t,
+                        hours: iMyPlannedHours,
+                        status: myProgress,
                         assignmentText: assignmentText,
                         isLoggingDisabled: isLoggingDisabled,
                         workedHours: liveHours,
                         liveWorkedHours: Math.round(liveHours * 100) / 100,
                         elapsedDisplay: this._formatElapsed(liveHours),
                         startedAt: startedAt,
-                        progressPercent: t.hours > 0 ? Math.min(100, Math.round((liveHours / t.hours) * 100)) : 0,
-                        isOvertime: t.hours > 0 && liveHours > t.hours
+                        progressPercent: iMyPlannedHours > 0 ? Math.min(100, Math.round((liveHours / iMyPlannedHours) * 100)) : 0,
+                        isOvertime: iMyPlannedHours > 0 && liveHours > iMyPlannedHours
                     };
                 });
             oModel.setProperty("/employeeTickets", employeeTickets);
@@ -3133,11 +3074,14 @@ sap.ui.define([
 
             const oODataModel = this._getODataModel();
             try {
-                const oCtx = oODataModel.bindContext("/WBSTasks(" + task.id + ")").getBoundContext();
-                oCtx.setProperty("status", sNewStatus);
-                await oODataModel.submitBatch(BATCH_GROUP);
+                const oCtx = await this._findEntityContextById(oODataModel, "WBSTasks", task.id);
+                if (oCtx) {
+                    await oCtx.setProperty("status", sNewStatus);
+                    await oODataModel.submitBatch(BATCH_GROUP);
+                }
             } catch (e) {
                 console.error("Error updating task status", e);
+                MessageToast.show("Failed to save task status");
             }
             this._computeEmployeeTasks();
             this._computeTimesheetData();
@@ -3314,14 +3258,14 @@ sap.ui.define([
                         this._saveTimeTrackingData(timeData);
                     }
                     this.byId("LogWorkDialog").close();
-                    this._updateTicketStatus({ id: wl.ticketId }, "Completed");
+                    await this._updateTicketStatus({ id: wl.ticketId }, "Completed");
                 } else {
                     if (timeData[wl.taskId]) {
                         timeData[wl.taskId].workedHours = 0;
                         this._saveTimeTrackingData(timeData);
                     }
                     this.byId("LogWorkDialog").close();
-                    this._updateEmployeeTaskStatus({ id: wl.taskId }, "Completed");
+                    await this._updateEmployeeTaskStatus({ id: wl.taskId }, "Completed");
                 }
 
                 sap.m.MessageToast.show("Work entry logged successfully");
@@ -3383,7 +3327,7 @@ sap.ui.define([
             }).map(t => t.projectId));
 
             allTickets.filter(t =>
-                t.onBehalfOfId === resourceId || (t.resourceId === resourceId && !t.onBehalfOfId)
+                this._canEmployeeLogOnTicket(t, resourceId)
             ).forEach(t => {
                 if (t.projectId) userProjectIds.add(t.projectId);
             });
@@ -3418,7 +3362,7 @@ sap.ui.define([
             const allTickets = oModel.getProperty("/tickets") || [];
             const empTickets = allTickets.filter(t =>
                 t.projectId === sProjectId &&
-                (t.onBehalfOfId === resourceId || (t.resourceId === resourceId && !t.onBehalfOfId))
+                this._canEmployeeLogOnTicket(t, resourceId)
             );
 
             // Extract unique modules
@@ -3443,7 +3387,7 @@ sap.ui.define([
             const filteredTickets = allTickets.filter(t =>
                 t.projectId === sProjectId &&
                 t.module === sModule &&
-                (t.onBehalfOfId === resourceId || (t.resourceId === resourceId && !t.onBehalfOfId))
+                this._canEmployeeLogOnTicket(t, resourceId)
             );
 
             oModel.setProperty("/manualTickets", filteredTickets);
@@ -3479,6 +3423,17 @@ sap.ui.define([
                 sap.m.MessageToast.show("Please select a Non-Billable Category");
                 return;
             }
+            if (parseFloat(wl.hours) <= 0) {
+                sap.m.MessageToast.show("Logged hours must be greater than zero.");
+                return;
+            }
+            if (wl.isBillable && wl.ticketId) {
+                const oTicketToLog = (oModel.getProperty("/tickets") || []).find(t => String(t.id) === String(wl.ticketId));
+                if (oTicketToLog && !this._canEmployeeLogOnTicket(oTicketToLog, wl.employeeId)) {
+                    sap.m.MessageToast.show("You've already completed this ticket — it can't be logged again.");
+                    return;
+                }
+            }
 
             const oODataModel = this._getODataModel();
             try {
@@ -3498,8 +3453,11 @@ sap.ui.define([
                 if (wl.isBillable && wl.ticketId) {
                     const allTickets = oModel.getProperty("/tickets") || [];
                     const matchedTicket = allTickets.find(t => String(t.id) === String(wl.ticketId));
-                    if (matchedTicket && matchedTicket.status !== "Completed") {
-                        this._updateTicketStatus(matchedTicket, "Completed");
+                    // Compare against THIS employee's own progress, not the ticket's shared status:
+                    // when a co-assignee had already driven the ticket to Completed, this guard
+                    // skipped the update entirely and the logger's own progress stayed behind.
+                    if (matchedTicket && this._getEmployeeTicketProgress(matchedTicket, wl.employeeId) !== "Completed") {
+                        await this._updateTicketStatus(matchedTicket, "Completed", wl.employeeId);
                     }
 
                     // Clear out local timer if it was running/paused
@@ -3532,7 +3490,30 @@ sap.ui.define([
             const projects = oModel.getProperty("/projects") || [];
             const resources = oModel.getProperty("/resources") || [];
             const tickets = oModel.getProperty("/tickets") || [];
+            const ticketAssignments = oModel.getProperty("/ticketAssignments") || [];
             const filters = oModel.getProperty("/timesheetFilters") || {};
+
+            // Per-ticket average hours per assigned employee: total logged hours on the ticket ÷
+            // number of employees assigned to it (primary "Assign" resource + active TicketAssignments
+            // rows). "Re-Assign" (onBehalfOf) is excluded — it's a delegation flag, not an extra worker.
+            const mLoggedHoursByTicket = {};
+            workLogs.forEach(log => {
+                if (!log.ticket_ID) return;
+                mLoggedHoursByTicket[log.ticket_ID] = (mLoggedHoursByTicket[log.ticket_ID] || 0) + (parseFloat(log.hours) || 0);
+            });
+            const mAvgHoursByTicket = {};
+            tickets.forEach(ticket => {
+                // Count DISTINCT assigned people. The ticket's primary resourceId is also written as
+                // one of the TicketAssignments rows (onSaveEditTicket sets it to the first assignee),
+                // so adding the two counts together double-counted that person and made the average
+                // too low — a 2-person ticket divided its hours by 3.
+                const aActiveForTicket = ticketAssignments.filter(a => a.ticketId === ticket.id && a.status !== 'Removed');
+                const oAssigneeIds = new Set(aActiveForTicket.map(a => a.resourceId).filter(Boolean));
+                if (oAssigneeIds.size === 0 && ticket.resourceId) oAssigneeIds.add(ticket.resourceId);
+                const assigneeCount = oAssigneeIds.size;
+                const totalLogged = mLoggedHoursByTicket[ticket.id] || 0;
+                mAvgHoursByTicket[ticket.id] = assigneeCount > 0 ? Math.round((totalLogged / assigneeCount) * 100) / 100 : null;
+            });
 
             let enriched = workLogs.map(log => {
                 const res = resources.find(r => r.id === log.employee_ID) || {};
@@ -3554,7 +3535,8 @@ sap.ui.define([
                     ticketDescription: "",
                     taskName: "",
                     phaseName: "",
-                    status: "None"
+                    status: "None",
+                    avgHoursPerEmployee: null
                 };
 
                 if (log.ticket_ID) {
@@ -3564,13 +3546,17 @@ sap.ui.define([
                     enrichedLog.ticketDescription = ticket.description || "";
                     enrichedLog.projectId = ticket.projectId || "";
                     enrichedLog.projectName = ticket.projectName || "NA";
+                    // Trust the ticket's own status field here rather than re-deriving it from
+                    // TicketAssignments.progress: _updateTicketStatus already keeps it correctly in
+                    // sync as the aggregate whenever an assignee acts, and this also respects a
+                    // status set directly via the Edit Ticket dialog. Re-deriving here instead was a
+                    // bug — a ticket already marked Completed showed as Not Started because its
+                    // assignment rows had never individually recorded progress.
                     enrichedLog.status = ticket.status || "Not Started";
+                    enrichedLog.avgHoursPerEmployee = mAvgHoursByTicket[enrichedLog.ticketId];
+                    if (enrichedLog.avgHoursPerEmployee === undefined) enrichedLog.avgHoursPerEmployee = null;
 
-                    if (ticket.onBehalfOfId === log.employee_ID && ticket.resourceId !== log.employee_ID) {
-                        enrichedLog.reallocationStatusText = "Re-assigned from: " + (ticket.resourceName || "Unknown");
-                    } else if (ticket.resourceId === log.employee_ID && ticket.onBehalfOfId && ticket.onBehalfOfId !== log.employee_ID) {
-                        enrichedLog.reallocationStatusText = "Re-assigned to: " + (ticket.onBehalfOfName || "Unknown");
-                    }
+                    enrichedLog.reallocationStatusText = this._getTicketAssignmentStatusForResource(ticket, log.employee_ID).reallocationText;
                 } else if (log.wbs_ID) {
                     const task = wbsTasks.find(t => String(t.id) === String(log.wbs_ID)) || {};
                     const proj = projects.find(p => String(p.id) === String(task.projectId)) || {};
@@ -3591,6 +3577,33 @@ sap.ui.define([
                 }
                 return enrichedLog;
             });
+
+            // Consolidate ticket-based rows into one row per ticket (not one per assignee/WorkLog):
+            // combine every contributor's name and sum their logged hours. WBS-task rows are left
+            // per-WorkLog as before — this only applies to tickets.
+            const aTicketRows = enriched.filter(r => r.ticketId);
+            const aNonTicketRows = enriched.filter(r => !r.ticketId);
+            const mByTicket = {};
+            aTicketRows.forEach(r => {
+                if (!mByTicket[r.ticketId]) {
+                    mByTicket[r.ticketId] = Object.assign({}, r, { id: "ticket_" + r.ticketId, hours: 0, employeeIds: [], employeeNames: [] });
+                }
+                const agg = mByTicket[r.ticketId];
+                agg.hours += (parseFloat(r.hours) || 0);
+                if (r.employeeId && agg.employeeIds.indexOf(r.employeeId) === -1) {
+                    agg.employeeIds.push(r.employeeId);
+                    agg.employeeNames.push(r.employeeName);
+                }
+                if (r.date && (!agg.date || r.date > agg.date)) agg.date = r.date;
+                agg.isBillable = agg.isBillable && r.isBillable;
+            });
+            const aConsolidatedTicketRows = Object.keys(mByTicket).map(k => {
+                const agg = mByTicket[k];
+                agg.employeeId = agg.employeeIds[0] || "";
+                agg.employeeName = agg.employeeNames.join(", ");
+                return agg;
+            });
+            enriched = aNonTicketRows.concat(aConsolidatedTicketRows);
 
             // Add dummy rows for assigned tasks
             const tasksWithLogs = new Set(enriched.filter(log => log.wbsId).map(log => log.wbsId));
@@ -3639,10 +3652,9 @@ sap.ui.define([
                     const proj = projects.find(p => p.id === ticket.projectId);
                     const res = resources.find(r => r.id === ticket.resourceId);
 
-                    let dummyTicketReallocStr = "";
-                    if (ticket.onBehalfOfId && ticket.onBehalfOfId !== ticket.resourceId) {
-                        dummyTicketReallocStr = "Re-assigned to: " + (ticket.onBehalfOfName || "Unknown");
-                    }
+                    const dummyTicketReallocStr = this._getTicketAssignmentStatusForResource(ticket, ticket.resourceId).reallocationText;
+                    const aActiveForTicket = ticketAssignments.filter(a => a.ticketId === ticket.id && a.status !== 'Removed');
+                    const aDummyEmployeeIds = aActiveForTicket.length > 0 ? aActiveForTicket.map(a => a.resourceId) : (ticket.resourceId ? [ticket.resourceId] : []);
 
                     enriched.push({
                         id: "dummy_ticket_" + ticket.id,
@@ -3652,7 +3664,8 @@ sap.ui.define([
                         nonBillableType: "",
                         description: "",
                         employeeId: ticket.resourceId,
-                        employeeName: res ? res.name : ticket.resourceId,
+                        employeeIds: aDummyEmployeeIds,
+                        employeeName: ticket.assignmentNames || (res ? res.name : ticket.resourceId),
                         wbsId: "",
                         taskName: "",
                         phaseName: "",
@@ -3662,7 +3675,8 @@ sap.ui.define([
                         reallocationStatusText: dummyTicketReallocStr,
                         ticketId: ticket.id,
                         ticketNo: ticket.ticketNo,
-                        ticketDescription: ticket.description || ""
+                        ticketDescription: ticket.description || "",
+                        avgHoursPerEmployee: mAvgHoursByTicket[ticket.id] === undefined ? null : mAvgHoursByTicket[ticket.id]
                     });
                 }
             });
@@ -3672,7 +3686,7 @@ sap.ui.define([
                 enriched = enriched.filter(ts => ts.projectId === filters.projectId);
             }
             if (filters.employeeId) {
-                enriched = enriched.filter(ts => ts.employeeId === filters.employeeId);
+                enriched = enriched.filter(ts => ts.employeeIds ? ts.employeeIds.indexOf(filters.employeeId) !== -1 : ts.employeeId === filters.employeeId);
             }
             if (filters.status) {
                 enriched = enriched.filter(ts => ts.status === filters.status);
@@ -3813,213 +3827,221 @@ sap.ui.define([
             const oModel = this.getView().getModel();
             const sProjectId = oModel.getProperty("/ticketsSelectedProjectId");
             const aTickets = oModel.getProperty("/tickets") || [];
+            // Show nothing until a project is chosen — this screen is meant to be scoped to one
+            // project at a time, not a cross-project dump of every ticket.
             const aFiltered = sProjectId ? aTickets.filter(t => t.projectId === sProjectId) : [];
             oModel.setProperty("/ticketsForSelectedProject", aFiltered);
-
-            // Check if this project has a ticket template for dynamic columns
-            const aProjects = oModel.getProperty("/projects") || [];
-            const oProject = sProjectId ? aProjects.find(p => p.id === sProjectId) : null;
-            const aTicketTemplates = oModel.getProperty("/ticketTemplates") || [];
-            const oTemplate = oProject && oProject.ticketTemplateId
-                ? aTicketTemplates.find(t => t.id === oProject.ticketTemplateId)
-                : null;
-
-            if (oTemplate && oTemplate.items && oTemplate.items.length) {
-                oModel.setProperty("/ticketsHasDynamicTemplate", true);
-                this._buildDynamicTicketsTable(oTemplate.items);
-                this._computeDynamicTicketRows(aFiltered, oTemplate.items);
-            } else {
-                oModel.setProperty("/ticketsHasDynamicTemplate", false);
-                oModel.setProperty("/ticketsDynamicRows", []);
-                // Clean up old dynamic table
-                var oContainer = this.byId("dynamicTicketsTableContainer");
-                if (oContainer) oContainer.destroyItems();
-            }
         },
 
         onTicketsProjectFilterChange: function () {
             this._computeTicketsForSelectedProject();
         },
 
-        /**
-         * Programmatically builds a sap.m.Table with columns from the project's
-         * ticket template headers. Each template header becomes a column showing
-         * the ticket description. Fixed columns (Ticket No, Date, Actions) are added too.
-         */
-        _buildDynamicTicketsTable: function (aTemplateItems) {
-            var oContainer = this.byId("dynamicTicketsTableContainer");
-            if (!oContainer) return;
-
-            // Destroy any previously built table
-            oContainer.destroyItems();
-
-            var that = this;
-            var oTable = new sap.m.Table({
-                mode: "None",
-                fixedLayout: false,
-                noDataText: "No tickets imported yet. Click 'Import' to add tickets."
-            });
-            oTable.addStyleClass("customTable");
-
-            // --- Add Columns ---
-            // 1. Ticket No column
-            oTable.addColumn(new sap.m.Column({
-                width: "8rem",
-                header: new sap.m.Text({ text: "Ticket No" }).addStyleClass("colText")
-            }));
-
-            // 2. Date column
-            oTable.addColumn(new sap.m.Column({
-                width: "7rem",
-                header: new sap.m.Text({ text: "Date" }).addStyleClass("colText")
-            }));
-
-            // 3. Template header columns
-            aTemplateItems.forEach(function (item, idx) {
-                oTable.addColumn(new sap.m.Column({
-                    width: "12rem",
-                    header: new sap.m.Text({ text: item.module }).addStyleClass("colText")
-                }));
-            });
-
-            // 4. Actions column
-            oTable.addColumn(new sap.m.Column({
-                width: "5rem",
-                hAlign: "Center",
-                header: new sap.m.Text({ text: "" })
-            }));
-
-            // --- Bind items with factory function ---
-            oTable.bindItems("/ticketsDynamicRows", function (sId, oContext) {
-                var aCells = [];
-
-                // Ticket No cell
-                aCells.push(new sap.m.Text({
-                    text: "{ticketNo}"
-                }).addStyleClass("boldText customBlueText"));
-
-                // Date cell
-                aCells.push(new sap.m.Text({
-                    text: { path: "date", formatter: that.formatDate.bind(that) }
-                }).addStyleClass("boldText"));
-
-                // Template header cells — each shows the description from that module column
-                aTemplateItems.forEach(function (item, idx) {
-                    aCells.push(new sap.m.Text({
-                        text: "{col_" + idx + "}"
-                    }).addStyleClass("lightText textXs"));
-                });
-
-                // Actions cell — delete button
-                var oDeleteBtn = new sap.m.Button({
-                    icon: "sap-icon://delete",
-                    type: "Transparent",
-                    tooltip: "Delete Row",
-                    press: function (oEvent) {
-                        that._onDeleteDynamicTicketRow(oEvent);
-                    }
-                }).addStyleClass("actionDelete");
-
-                aCells.push(oDeleteBtn);
-
-                return new sap.m.ColumnListItem({
-                    vAlign: "Middle",
-                    cells: aCells
-                }).addStyleClass("hoverableRow");
-            });
-
-            oContainer.addItem(oTable);
+        // Builds one row per known resource, all unchecked — the starting point for a new ticket's
+        // assignee checklist (see AddTicket.fragment.xml / EditTicket.fragment.xml "Assignees" section).
+        _buildBlankAssigneesList: function () {
+            const aResources = this.getView().getModel().getProperty("/resources") || [];
+            return aResources.map(r => ({ resourceId: r.id, resourceName: r.name, checked: false, percent: "", reassignedToId: "" }));
         },
 
-        /**
-         * Pivots the ticket data for the selected project into rows where each
-         * template header has its own column. Tickets are grouped by ticketNo
-         * (or row index) so multiple modules from the same row appear side-by-side.
-         */
-        _computeDynamicTicketRows: function (aTickets, aTemplateItems) {
-            var oModel = this.getView().getModel();
+        // Same shape, but pre-checked/pre-filled from an existing ticket's TicketAssignments rows.
+        // Falls back to the ticket's legacy single resourceId/onBehalfOfId (pre-checked at 100%) when
+        // the ticket has no TicketAssignments rows yet — i.e. it predates this feature or was imported.
+        _buildAssigneesListForTicket: function (oTicket) {
+            const oModel = this.getView().getModel();
+            const aResources = oModel.getProperty("/resources") || [];
+            const aTicketAssignments = oModel.getProperty("/ticketAssignments") || [];
+            const aActive = aTicketAssignments.filter(a => a.ticketId === oTicket.id && a.status !== 'Removed');
+            const iPlannedHours = parseInt(oTicket.hours, 10) || 0;
 
-            // Build a map: module name (lower) → column key
-            var mModuleToCol = {};
-            aTemplateItems.forEach(function (item, idx) {
-                if (item.module) {
-                    mModuleToCol[item.module.toLowerCase().trim()] = "col_" + idx;
-                }
-            });
-
-            // Group tickets by ticketNo to form rows
-            var mRowsByTicketNo = {};
-            var aRowOrder = [];
-
-            aTickets.forEach(function (ticket) {
-                var sKey = ticket.ticketNo || ticket.id;
-                if (!mRowsByTicketNo[sKey]) {
-                    mRowsByTicketNo[sKey] = {
-                        ticketNo: ticket.ticketNo || "",
-                        date: ticket.date || "",
-                        _ticketIds: []
+            if (aActive.length > 0) {
+                return aResources.map(r => {
+                    const a = aActive.find(x => x.resourceId === r.id);
+                    return {
+                        resourceId: r.id,
+                        resourceName: r.name,
+                        checked: !!a,
+                        // Prefer the exactly-entered percent; only re-derive it from the rounded
+                        // hours (lossy) for legacy rows saved before the percent field existed.
+                        percent: a ? (a.percent != null ? a.percent : (iPlannedHours > 0 ? Math.round((a.hours / iPlannedHours) * 100) : 0)) : "",
+                        reassignedToId: a ? (a.reassignedToId || "") : ""
                     };
-                    // Initialize all header columns to empty
-                    aTemplateItems.forEach(function (item, idx) {
-                        mRowsByTicketNo[sKey]["col_" + idx] = "";
-                    });
-                    aRowOrder.push(sKey);
-                }
+                });
+            }
 
-                // Place the ticket description in the matching column
-                var sModuleLower = (ticket.module || "").toLowerCase().trim();
-                var sColKey = mModuleToCol[sModuleLower];
-                if (sColKey) {
-                    mRowsByTicketNo[sKey][sColKey] = ticket.description || ticket.module;
-                }
-                mRowsByTicketNo[sKey]._ticketIds.push(ticket.id);
-            });
-
-            var aDynamicRows = aRowOrder.map(function (key) { return mRowsByTicketNo[key]; });
-            oModel.setProperty("/ticketsDynamicRows", aDynamicRows);
+            return aResources.map(r => ({
+                resourceId: r.id,
+                resourceName: r.name,
+                checked: r.id === oTicket.resourceId,
+                percent: r.id === oTicket.resourceId ? 100 : "",
+                reassignedToId: r.id === oTicket.resourceId ? (oTicket.onBehalfOfId || "") : ""
+            }));
         },
 
-        /**
-         * Deletes all tickets associated with a dynamic row.
-         */
-        _onDeleteDynamicTicketRow: async function (oEvent) {
-            var oContext = oEvent.getSource().getBindingContext();
-            if (!oContext) return;
-            var oRow = oContext.getObject();
-            var aTicketIds = oRow._ticketIds || [];
-
-            if (aTicketIds.length === 0) return;
-
-            var oODataModel = this._getODataModel();
-            var that = this;
-
-            MessageBox.confirm("Delete this row and its " + aTicketIds.length + " ticket(s)?", {
-                onClose: async function (sAction) {
-                    if (sAction !== MessageBox.Action.OK) return;
-                    try {
-                        aTicketIds.forEach(function (id) {
-                            var sPath = "/Tickets('" + encodeURIComponent(id) + "')";
-                            oODataModel.delete(sPath, BATCH_GROUP);
-                        });
-                        await oODataModel.submitBatch(BATCH_GROUP);
-                        MessageToast.show("Deleted " + aTicketIds.length + " ticket(s).");
-                        await that._loadBackendData();
-                    } catch (err) {
-                        MessageToast.show("Failed to delete tickets.");
-                        console.error(err);
-                    }
-                }
-            });
+        // Validates an assignee checklist before save: at least one checked, and the checked rows'
+        // Share % values must add up to 100. Returns the checked rows on success, or null + a toast.
+        _validateAndCollectAssignees: function (aAssignees) {
+            const aChecked = (aAssignees || []).filter(a => a.checked);
+            if (aChecked.length === 0) {
+                MessageToast.show("Please check at least one assignee.");
+                return null;
+            }
+            const iTotalPercent = aChecked.reduce((s, a) => s + (parseFloat(a.percent) || 0), 0);
+            if (Math.round(iTotalPercent) !== 100) {
+                MessageToast.show("Assignee shares must total 100% (currently " + Math.round(iTotalPercent) + "%).");
+                return null;
+            }
+            return aChecked;
         },
 
+        // Keeps the per-resource "checked" flags in the assignees list (which drives the
+        // Share %/Reassign rows and save validation) in sync with the MultiComboBox's current
+        // selection at the given base path ("/newTicket" or "/editTicket"). Takes the selected
+        // ids straight from the control (not the model's "assigneeIds" property) because the
+        // two-way binding sync of selectedKeys back to the model lags a tick behind the
+        // selectionChange event — reading from the model here showed last selection's state
+        // instead of the current one (e.g. only the previously picked person's Share % row).
+        //
+        // Also rebuilds "selectedAssignees" as a brand-new array (same underlying row objects,
+        // so the Share %/Reassign inputs still two-way-bind back into "assignees" correctly) for
+        // the Share %/Reassign list to bind to directly. A declarative XML `filters:` binding on
+        // "assignees" was tried first but didn't reliably re-run when "checked" changed in place;
+        // handing the list a fresh, already-filtered array on every change is what actually
+        // updates instantly.
+        _syncAssigneesFromSelectedIds: function (sBasePath, aIds) {
+            const oModel = this.getView().getModel();
+            const aAssignees = oModel.getProperty(sBasePath + "/assignees") || [];
+            aAssignees.forEach(a => { a.checked = aIds.indexOf(a.resourceId) !== -1; });
+            oModel.setProperty(sBasePath + "/assignees", aAssignees);
+            oModel.setProperty(sBasePath + "/assigneeIds", aIds);
+            oModel.setProperty(sBasePath + "/selectedAssignees", aAssignees.filter(a => a.checked));
+        },
+
+        onNewTicketAssigneesChange: function (oEvent) {
+            this._syncAssigneesFromSelectedIds("/newTicket", oEvent.getSource().getSelectedKeys());
+        },
+
+        onEditTicketAssigneesChange: function (oEvent) {
+            this._syncAssigneesFromSelectedIds("/editTicket", oEvent.getSource().getSelectedKeys());
+        },
+
+        // Returns a ticket's assignment status for one specific employee: whether they're an
+        // assignee at all, whether they can still log time against it (false if their share was
+        // handed off to someone else), and reallocation text to display for them. Backed by
+        // TicketAssignments; falls back to the ticket's legacy single resource/onBehalfOf fields
+        // when it has no TicketAssignments rows (predates this feature, or was imported).
+        _getTicketAssignmentStatusForResource: function (ticket, resourceId) {
+            const oModel = this.getView().getModel();
+            const aTicketAssignments = oModel.getProperty("/ticketAssignments") || [];
+            const aActive = aTicketAssignments.filter(a => a.ticketId === ticket.id && a.status !== 'Removed');
+
+            if (aActive.length > 0) {
+                const myRow = aActive.find(a => a.resourceId === resourceId);
+                const reassignedToMeRow = aActive.find(a => a.reassignedToId === resourceId);
+
+                if (myRow && myRow.reassignedToId) {
+                    return { isAssigned: true, canLog: false, reallocationText: "Re-assigned to: " + (myRow.reassignedToName || "Unknown") };
+                }
+                if (reassignedToMeRow) {
+                    return { isAssigned: true, canLog: true, reallocationText: "Re-assigned from: " + (reassignedToMeRow.resourceName || "Unknown") };
+                }
+                if (myRow) {
+                    return { isAssigned: true, canLog: true, reallocationText: "" };
+                }
+                return { isAssigned: false, canLog: false, reallocationText: "" };
+            }
+
+            // Legacy fallback: ticket-level resource/onBehalfOf fields
+            if (ticket.onBehalfOfId === resourceId && ticket.resourceId !== resourceId) {
+                return { isAssigned: true, canLog: true, reallocationText: "Re-assigned from: " + (ticket.resourceName || "Unknown") };
+            }
+            if (ticket.resourceId === resourceId && ticket.onBehalfOfId && ticket.onBehalfOfId !== resourceId) {
+                return { isAssigned: true, canLog: false, reallocationText: "Re-assigned to: " + (ticket.onBehalfOfName || "Unknown") };
+            }
+            if (ticket.resourceId === resourceId || ticket.onBehalfOfId === resourceId) {
+                return { isAssigned: true, canLog: true, reallocationText: "" };
+            }
+            return { isAssigned: false, canLog: false, reallocationText: "" };
+        },
+
+        // Returns the TicketAssignments row that ONE employee currently does the work under for a
+        // ticket: their own row if it hasn't been handed off, or the row someone else reassigned to
+        // them. This is the row their Start/Pause/Complete actions should update. Returns undefined
+        // for legacy tickets with no TicketAssignments rows (single resource/onBehalfOf fields only).
+        _findMyTicketAssignmentRow: function (ticket, resourceId) {
+            const oModel = this.getView().getModel();
+            const aTicketAssignments = oModel.getProperty("/ticketAssignments") || [];
+            const aActive = aTicketAssignments.filter(a => a.ticketId === ticket.id && a.status !== 'Removed');
+            return aActive.find(a => a.reassignedToId === resourceId) ||
+                aActive.find(a => a.resourceId === resourceId && !a.reassignedToId);
+        },
+
+        // True once ANY active assignee on the ticket has recorded real progress of their own,
+        // i.e. per-assignee tracking is actually in use for this ticket rather than every row
+        // still sitting at the untouched "Not Started" default.
+        _ticketHasRecordedProgress: function (ticket) {
+            const aTicketAssignments = this.getView().getModel().getProperty("/ticketAssignments") || [];
+            return aTicketAssignments.some(a =>
+                a.ticketId === ticket.id && a.status !== 'Removed' &&
+                a.progress && a.progress !== "Not Started");
+        },
+
+        // One employee's own Not Started/Working/Paused/Completed progress on a ticket — from their
+        // TicketAssignments row's `progress`, not the ticket's shared `status`, so one assignee
+        // finishing doesn't show as Completed for every other assignee.
+        //
+        // The ticket's own status is used only as a fallback for tickets where per-assignee progress
+        // was never recorded (no assignment rows at all, or rows predating this field / recreated by
+        // re-saving the Edit Ticket dialog) — otherwise a ticket already marked Completed would show
+        // as Not Started. Crucially that fallback stops as soon as ANY assignee records progress:
+        // past that point a row reading "Not Started" is genuine, and falling back would wrongly
+        // show "Working" to someone who has not started just because a co-assignee did.
+        _getEmployeeTicketProgress: function (ticket, resourceId) {
+            const oRow = this._findMyTicketAssignmentRow(ticket, resourceId);
+            if (!oRow) return ticket.status || "Not Started";
+            if (oRow.progress && oRow.progress !== "Not Started") return oRow.progress;
+            if (this._ticketHasRecordedProgress(ticket)) return "Not Started";
+            return ticket.status || "Not Started";
+        },
+
+        // True when this employee may still log work against the ticket: they are an assignee whose
+        // share hasn't been handed off to someone else, AND they haven't already completed their own
+        // share. Without the second check a completed ticket stayed selectable in Manual Log Work,
+        // so the same work could be logged over and over, inflating Time Worked into false Overtime.
+        _canEmployeeLogOnTicket: function (ticket, resourceId) {
+            if (!this._getTicketAssignmentStatusForResource(ticket, resourceId).canLog) return false;
+            return this._getEmployeeTicketProgress(ticket, resourceId) !== "Completed";
+        },
+
+        // The ticket's overall status, derived from every active assignee's own progress: Completed
+        // only once ALL of them are Completed; Working ("in progress") as soon as any one of them has
+        // started, even if others are still Not Started; otherwise Not Started. Falls back to the
+        // ticket's own status for legacy tickets with no TicketAssignments rows (single assignee).
+        _getTicketAggregateStatus: function (ticket) {
+            const oModel = this.getView().getModel();
+            const aTicketAssignments = oModel.getProperty("/ticketAssignments") || [];
+            const aActive = aTicketAssignments.filter(a => a.ticketId === ticket.id && a.status !== 'Removed');
+            // No rows, or rows that never recorded progress: the ticket's own status is the only
+            // real information available — deriving from all-default rows would wrongly downgrade
+            // an already-Completed ticket back to Not Started.
+            if (aActive.length === 0 || !this._ticketHasRecordedProgress(ticket)) {
+                return ticket.status || "Not Started";
+            }
+            const aProgress = aActive.map(a => a.progress || "Not Started");
+            if (aProgress.every(p => p === "Completed")) return "Completed";
+            if (aProgress.some(p => p !== "Not Started")) return "Working";
+            return "Not Started";
+        },
 
         onOpenAddTicketDialog: function () {
             const oModel = this.getView().getModel();
             const sProjectId = oModel.getProperty("/ticketsSelectedProjectId") || "";
             const project = sProjectId ? (oModel.getProperty("/projects") || []).find(p => p.id === sProjectId) : null;
+            const aResources = oModel.getProperty("/resources") || [];
 
-            oModel.setProperty("/newTicket", { date: this._formatDateForOData(new Date()), projectId: sProjectId, priority: "Medium", module: "", ticketNo: "", description: "", resourceId: "", onBehalfOfId: "", hours: "" });
+            oModel.setProperty("/newTicket", { date: this._formatDateForOData(new Date()), projectId: sProjectId, priority: "Medium", module: "", ticketNo: "", description: "", hours: "", assignees: this._buildBlankAssigneesList(), assigneeIds: [], selectedAssignees: [] });
             oModel.setProperty("/ticketModulesForSelectedProject", this._getTicketModulesForProject(project));
+            oModel.setProperty("/reassignTargetOptions", [{ id: "", name: "-- None --" }].concat(aResources));
 
             if (!this._oAddTicketDialog) {
                 this.loadFragment({
@@ -4034,18 +4056,10 @@ sap.ui.define([
             }
         },
 
-        // Returns the list of valid ticket module names for a project: prefers the project's
-        // assigned ticket template (once that feature exists) and falls back to its
-        // ProjectRoles ("Required Modules") list, which is today's only source.
+        // Returns the list of valid ticket module names for a project, from its
+        // ProjectRoles ("Required Modules") list.
         _getTicketModulesForProject: function (project) {
             if (!project) return [];
-            const aTicketTemplates = this.getView().getModel().getProperty("/ticketTemplates") || [];
-            const oTemplate = project.ticketTemplateId
-                ? aTicketTemplates.find(t => t.id === project.ticketTemplateId)
-                : null;
-            if (oTemplate && oTemplate.items && oTemplate.items.length) {
-                return oTemplate.items.map(it => it.module);
-            }
             return project.requiredRoles ? project.requiredRoles.map(r => r.role) : [];
         },
 
@@ -4069,20 +4083,25 @@ sap.ui.define([
             const oContext = oEvent.getSource().getBindingContext();
             const oTicket = oContext.getObject();
             const oModel = this.getView().getModel();
+            const sTicketId = oTicket.id || oTicket.ID;
+            const aResources = oModel.getProperty("/resources") || [];
+            const aAssignees = this._buildAssigneesListForTicket(oTicket);
 
             oModel.setProperty("/editTicket", {
-                id: oTicket.id || oTicket.ID,
+                id: sTicketId,
                 date: oTicket.date,
                 projectId: oTicket.projectId,
                 module: oTicket.module,
                 ticketNo: oTicket.ticketNo,
                 description: oTicket.description,
-                resourceId: oTicket.resourceId,
-                onBehalfOfId: oTicket.onBehalfOfId,
                 hours: oTicket.hours,
                 priority: oTicket.priority,
-                status: oTicket.status
+                status: oTicket.status,
+                assignees: aAssignees,
+                assigneeIds: aAssignees.filter(a => a.checked).map(a => a.resourceId),
+                selectedAssignees: aAssignees.filter(a => a.checked)
             });
+            oModel.setProperty("/reassignTargetOptions", [{ id: "", name: "-- None --" }].concat(aResources));
 
             const projects = oModel.getProperty("/projects") || [];
             const project = projects.find(p => p.id === oTicket.projectId);
@@ -4121,10 +4140,12 @@ sap.ui.define([
             const oModel = this.getView().getModel();
             const t = oModel.getProperty("/editTicket");
 
-            if (!t.projectId || !t.module || !t.ticketNo || !t.description || !t.date || !t.resourceId) {
+            if (!t.projectId || !t.module || !t.ticketNo || !t.description || !t.date) {
                 sap.m.MessageToast.show("Please fill all required fields");
                 return;
             }
+            const aCheckedAssignees = this._validateAndCollectAssignees(t.assignees);
+            if (!aCheckedAssignees) return;
 
             const oODataModel = this._getODataModel();
             try {
@@ -4137,16 +4158,45 @@ sap.ui.define([
                 });
 
                 if (oCtx) {
+                    const iPlannedHours = parseInt(t.hours, 10) || 0;
+
                     oCtx.setProperty("project_ID", t.projectId);
                     oCtx.setProperty("date", this._formatDateForOData(t.date));
                     oCtx.setProperty("module", t.module);
                     oCtx.setProperty("ticketNo", t.ticketNo);
                     oCtx.setProperty("description", t.description);
-                    oCtx.setProperty("resource_ID", t.resourceId);
-                    oCtx.setProperty("onBehalfOf_ID", t.onBehalfOfId || null);
-                    oCtx.setProperty("hours", parseInt(t.hours, 10) || 0);
+                    oCtx.setProperty("resource_ID", aCheckedAssignees[0].resourceId);
+                    oCtx.setProperty("onBehalfOf_ID", null);
+                    oCtx.setProperty("hours", iPlannedHours);
                     oCtx.setProperty("priority", t.priority);
                     oCtx.setProperty("status", t.status);
+
+                    // Replace this ticket's assignments: delete existing rows, recreate from the checklist.
+                    // Carry each resource's own progress forward by resourceId so re-saving the dialog
+                    // (e.g. to tweak Share % or reassign someone) doesn't reset everyone back to Not Started.
+                    const aExistingAssignments = await this._loadTicketAssignmentsForTicket(oODataModel, t.id);
+                    const mPrevProgressByResource = {};
+                    aExistingAssignments.forEach(oAssignCtx => {
+                        const o = oAssignCtx.getObject ? oAssignCtx.getObject() : {};
+                        if (o.resource_ID) mPrevProgressByResource[o.resource_ID] = o.progress;
+                    });
+                    for (const oAssignCtx of aExistingAssignments) {
+                        if (oAssignCtx.delete) {
+                            oAssignCtx.delete(BATCH_GROUP);
+                        }
+                    }
+                    for (const a of aCheckedAssignees) {
+                        const fPercent = parseFloat(a.percent) || 0;
+                        this._createEntry(oODataModel, "/TicketAssignments", {
+                            ticket_ID: t.id,
+                            resource_ID: a.resourceId,
+                            hours: Math.round(iPlannedHours * fPercent / 100),
+                            percent: fPercent,
+                            reassignedTo_ID: a.reassignedToId || null,
+                            status: "Active",
+                            progress: mPrevProgressByResource[a.resourceId] || "Not Started"
+                        });
+                    }
 
                     await oODataModel.submitBatch(BATCH_GROUP);
                     sap.m.MessageToast.show("Ticket updated successfully");
@@ -4165,26 +4215,44 @@ sap.ui.define([
             const oModel = this.getView().getModel();
             const oNewTicket = Object.assign({}, oModel.getProperty("/newTicket"));
 
-            if (!oNewTicket.date || !oNewTicket.module || !oNewTicket.ticketNo || !oNewTicket.description || !oNewTicket.resourceId || !oNewTicket.projectId || !oNewTicket.priority) {
+            if (!oNewTicket.date || !oNewTicket.module || !oNewTicket.ticketNo || !oNewTicket.description || !oNewTicket.projectId || !oNewTicket.priority) {
                 MessageToast.show("Please fill all required fields");
                 return;
             }
+            const aCheckedAssignees = this._validateAndCollectAssignees(oNewTicket.assignees);
+            if (!aCheckedAssignees) return;
 
             try {
                 const oODataModel = this._getODataModel();
+                const sNewTicketId = this._generateUuid();
+                const iPlannedHours = parseInt(oNewTicket.hours, 10) || 0;
                 const oPayload = {
+                    ID: sNewTicketId,
                     project_ID: oNewTicket.projectId,
                     date: oNewTicket.date,
                     module: oNewTicket.module,
                     ticketNo: oNewTicket.ticketNo,
                     description: oNewTicket.description,
                     priority: oNewTicket.priority,
-                    hours: parseInt(oNewTicket.hours) || 0,
+                    hours: iPlannedHours,
                     status: 'Not Started',
-                    resource_ID: oNewTicket.resourceId
+                    resource_ID: aCheckedAssignees[0].resourceId
                 };
 
                 this._createEntry(oODataModel, "/Tickets", oPayload);
+
+                for (const a of aCheckedAssignees) {
+                    const fPercent = parseFloat(a.percent) || 0;
+                    this._createEntry(oODataModel, "/TicketAssignments", {
+                        ticket_ID: sNewTicketId,
+                        resource_ID: a.resourceId,
+                        hours: Math.round(iPlannedHours * fPercent / 100),
+                        percent: fPercent,
+                        reassignedTo_ID: a.reassignedToId || null,
+                        status: "Active"
+                    });
+                }
+
                 await oODataModel.submitBatch(BATCH_GROUP);
 
                 MessageToast.show("Ticket saved successfully");
@@ -4196,38 +4264,8 @@ sap.ui.define([
             }
         },
 
-        onTicketOnBehalfOfChange: async function (oEvent) {
-            const oComboBox = oEvent.getSource();
-            const sSelectedKey = oComboBox.getSelectedKey();
-            const oContext = oComboBox.getBindingContext();
-            const sPath = oContext.getPath();
-            const sTicketId = oContext.getProperty("id");
-
-            const oModel = this.getView().getModel();
-            const aResources = oModel.getProperty("/resources") || [];
-            const res = aResources.find(r => r.id === sSelectedKey);
-
-            if (res) {
-                oModel.setProperty(sPath + "/onBehalfOfName", res.name);
-            } else {
-                oModel.setProperty(sPath + "/onBehalfOfName", "");
-            }
-
-            // Persist the change to the backend immediately
-            const oODataModel = this._getODataModel();
-            try {
-                const oBoundCtx = oODataModel.bindContext("/Tickets(" + sTicketId + ")").getBoundContext();
-                oBoundCtx.setProperty("onBehalfOf_ID", sSelectedKey || null);
-                await oODataModel.submitBatch(BATCH_GROUP);
-                sap.m.MessageToast.show("Ticket re-assignment saved.");
-            } catch (e) {
-                console.error("Error saving ticket reassignment:", e);
-                sap.m.MessageToast.show("Error saving reassignment.");
-            }
-        },
-
         // --- Ticket Timer Handlers ---
-        _updateTicketStatus: async function (ticket, sNewStatus) {
+        _updateTicketStatus: async function (ticket, sNewStatus, sResourceId) {
             const now = Date.now();
             const timeData = this._getTimeTrackingData();
             const tKey = "ticket_" + ticket.id;
@@ -4246,8 +4284,38 @@ sap.ui.define([
             }
             this._saveTimeTrackingData(timeData);
 
-            // Update local model
             const oModel = this.getView().getModel();
+            const oODataModel = this._getODataModel();
+            const resourceId = sResourceId || oModel.getProperty("/employeeSelectedResourceId");
+            const oMyRow = this._findMyTicketAssignmentRow(ticket, resourceId);
+
+            // The ticket's overall status shown to OTHER assignees/reports: for a multi-assignee
+            // ticket this is derived from everyone's own progress (see _getTicketAggregateStatus),
+            // not just set to whatever this one employee just did.
+            let sAggregateStatus = sNewStatus;
+
+            if (oMyRow) {
+                oMyRow.progress = sNewStatus;
+                oModel.setProperty("/ticketAssignments", [...(oModel.getProperty("/ticketAssignments") || [])]);
+                sAggregateStatus = this._getTicketAggregateStatus(ticket);
+
+                try {
+                    const oAssignCtx = await this._findEntityContextById(oODataModel, "TicketAssignments", oMyRow.id);
+                    if (oAssignCtx) {
+                        // setProperty returns a Promise — it MUST be awaited. Previously its
+                        // rejection escaped this try/catch as an unhandled rejection, so a failed
+                        // write looked like success and progress silently stayed "Not Started".
+                        await oAssignCtx.setProperty("progress", sNewStatus);
+                        await oODataModel.submitBatch(BATCH_GROUP);
+                    }
+                } catch (e) {
+                    console.error("Error updating assignment progress", e);
+                    MessageToast.show("Failed to save your progress on this ticket");
+                }
+            }
+
+            // Update local models: this employee's own card always reflects their own action;
+            // the shared ticket record gets the aggregate.
             const employeeTickets = oModel.getProperty("/employeeTickets") || [];
             const empIdx = employeeTickets.findIndex(t => t.id === ticket.id);
             if (empIdx > -1) {
@@ -4258,18 +4326,21 @@ sap.ui.define([
             const allTickets = oModel.getProperty("/tickets") || [];
             const mainIdx = allTickets.findIndex(t => t.id === ticket.id);
             if (mainIdx > -1) {
-                allTickets[mainIdx].status = sNewStatus;
+                allTickets[mainIdx].status = sAggregateStatus;
                 oModel.setProperty("/tickets", allTickets);
             }
 
-            // Persist to backend
-            const oODataModel = this._getODataModel();
+            // Persist the ticket-level aggregate too, so anything still reading Tickets.status
+            // directly (filters, KPI counts, dashboards) stays in sync.
             try {
-                const oCtx = oODataModel.bindContext("/Tickets(" + ticket.id + ")").getBoundContext();
-                oCtx.setProperty("status", sNewStatus);
-                await oODataModel.submitBatch(BATCH_GROUP);
+                const oCtx = await this._findEntityContextById(oODataModel, "Tickets", ticket.id);
+                if (oCtx) {
+                    await oCtx.setProperty("status", sAggregateStatus);
+                    await oODataModel.submitBatch(BATCH_GROUP);
+                }
             } catch (e) {
                 console.error("Error updating ticket status", e);
+                MessageToast.show("Failed to save ticket status");
             }
             this._computeEmployeeTasks();
         },
@@ -4395,122 +4466,37 @@ sap.ui.define([
             }
         },
 
-        onDeleteAllTicketsForProject: function () {
-            const oModel = this.getView().getModel();
-            const sProjectId = oModel.getProperty("/ticketsSelectedProjectId");
-            const aTickets = oModel.getProperty("/ticketsForSelectedProject") || [];
-
-            if (!sProjectId || aTickets.length === 0) {
-                MessageToast.show("No tickets to delete for the selected project.");
-                return;
-            }
-
-            MessageBox.confirm("Are you sure you want to permanently delete all " + aTickets.length + " ticket(s) for this project?", {
-                title: "Confirm Delete All",
-                icon: MessageBox.Icon.WARNING,
-                actions: [MessageBox.Action.DELETE, MessageBox.Action.CANCEL],
-                emphasizedAction: MessageBox.Action.DELETE,
-                onClose: async (sAction) => {
-                    if (sAction === MessageBox.Action.DELETE) {
-                        try {
-                            const oODataModel = this._getODataModel();
-                            let iCount = 0;
-                            
-                            for (const ticket of aTickets) {
-                                if (ticket && ticket.id) {
-                                    const sPath = "/Tickets(" + ticket.id + ")";
-                                    oODataModel.delete(sPath, BATCH_GROUP);
-                                    iCount++;
-                                    
-                                    // Chunk deletion to avoid massive payload/timeout errors
-                                    if (iCount % 50 === 0) {
-                                        await oODataModel.submitBatch(BATCH_GROUP);
-                                        if (oODataModel.hasPendingChanges(BATCH_GROUP)) {
-                                            oODataModel.resetChanges(BATCH_GROUP);
-                                            throw new Error("Batch deletion failed for some tickets.");
-                                        }
-                                    }
-                                }
-                            }
-                            
-                            if (oODataModel.hasPendingChanges(BATCH_GROUP)) {
-                                await oODataModel.submitBatch(BATCH_GROUP);
-                                if (oODataModel.hasPendingChanges(BATCH_GROUP)) {
-                                    oODataModel.resetChanges(BATCH_GROUP);
-                                    throw new Error("Batch deletion failed for some remaining tickets.");
-                                }
-                            }
-
-                            MessageToast.show("Successfully deleted " + iCount + " ticket(s).");
-                            await this._loadBackendData();
-                        } catch (e) {
-                            console.error("Error deleting all tickets", e);
-                            MessageToast.show("An error occurred while deleting tickets. Some tickets may not have been deleted.");
-                            // Refresh anyway to show the actual state
-                            await this._loadBackendData();
-                        }
-                    }
-                }
-            });
-        },
-
         onImportTicketsCSV: function () {
-            const oModel = this.getView().getModel();
-            const sProjectId = oModel.getProperty("/ticketsSelectedProjectId");
+            const sProjectId = this.getView().getModel().getProperty("/ticketsSelectedProjectId");
             if (!sProjectId) {
                 MessageToast.show("Please select a project to import tickets into first.");
                 return;
             }
+            if (!this._getTicketImportMappingForProject(sProjectId)) {
+                MessageToast.show("This project doesn't have a ticket import mapping set up yet. Set one up in Edit Project → Ticket Import Mapping first.");
+                return;
+            }
 
-            // Check if the selected project has a ticket template and show expected headers
-            const aProjects = oModel.getProperty("/projects") || [];
-            const oProject = aProjects.find(function (p) { return p.id === sProjectId; });
-            const aTicketTemplates = oModel.getProperty("/ticketTemplates") || [];
-            const oTemplate = oProject && oProject.ticketTemplateId
-                ? aTicketTemplates.find(function (t) { return t.id === oProject.ticketTemplateId; })
-                : null;
-
-            var that = this;
-            var fnOpenFilePicker = function () {
-                that.byId("ticketsExcelFileUploader").clear();
-                var oUploader = that.byId("ticketsExcelFileUploader");
-                var oInput = oUploader ? oUploader.getFocusDomRef() : null;
-                if (oInput) {
-                    oInput.click();
-                } else {
-                    var oTempInput = document.createElement("input");
-                    oTempInput.type = "file";
-                    oTempInput.accept = ".xlsx,.xls,.csv";
-                    oTempInput.style.display = "none";
-                    document.body.appendChild(oTempInput);
-                    oTempInput.onchange = function (e) {
-                        var file = e.target.files[0];
-                        if (file) that.onImportTicketsExcelFile({ getParameter: function () { return [file]; } });
-                        document.body.removeChild(oTempInput);
-                    };
-                    oTempInput.click();
-                }
-            };
-
-            if (oTemplate && oTemplate.items && oTemplate.items.length) {
-                // Show expected headers from the template before opening file picker
-                var aHeaders = oTemplate.items.map(function (it) { return it.module; });
-                var sHeaderList = aHeaders.map(function (h, i) { return (i + 1) + ". " + h; }).join("\n");
-                MessageBox.information(
-                    "This project has a ticket template assigned.\n\n" +
-                    "Your Excel file must have column headers that match the following template headers:\n\n" +
-                    sHeaderList + "\n\n" +
-                    "Only rows under matching header columns will be imported as tickets.",
-                    {
-                        title: "Expected Template Headers",
-                        onClose: function () {
-                            fnOpenFilePicker();
-                        }
-                    }
-                );
+            this.byId("ticketsExcelFileUploader").clear();
+            // Programmatically trigger the hidden file uploader
+            var oUploader = this.byId("ticketsExcelFileUploader");
+            var oInput = oUploader ? oUploader.getFocusDomRef() : null;
+            if (oInput) {
+                oInput.click();
             } else {
-                // No template — open file picker directly (existing behavior)
-                fnOpenFilePicker();
+                // Fallback for hidden uploader
+                var oTempInput = document.createElement("input");
+                oTempInput.type = "file";
+                oTempInput.accept = ".xlsx,.xls,.csv";
+                oTempInput.style.display = "none";
+                document.body.appendChild(oTempInput);
+                var that = this;
+                oTempInput.onchange = function (e) {
+                    var file = e.target.files[0];
+                    if (file) that.onImportTicketsExcelFile({ getParameter: function () { return [file]; } });
+                    document.body.removeChild(oTempInput);
+                };
+                oTempInput.click();
             }
         },
 
@@ -4518,6 +4504,13 @@ sap.ui.define([
             const oFile = oEvent.getParameter("files") && oEvent.getParameter("files")[0];
             if (!oFile) {
                 MessageToast.show("No file selected.");
+                return;
+            }
+
+            const sProjectId = this.getView().getModel().getProperty("/ticketsSelectedProjectId");
+            const oMapping = this._getTicketImportMappingForProject(sProjectId);
+            if (!oMapping) {
+                MessageToast.show("This project doesn't have a ticket import mapping set up yet. Set one up in Edit Project → Ticket Import Mapping first.");
                 return;
             }
 
@@ -4532,7 +4525,7 @@ sap.ui.define([
                         const json = XLSX.utils.sheet_to_json(worksheet, { raw: false, dateNF: "yyyy-mm-dd", defval: "" });
 
                         if (json && json.length > 0) {
-                            this._processImportedTickets(json);
+                            this._checkImportDiscrepancies(json, oMapping, sProjectId);
                         } else {
                             MessageToast.show("The file is empty or could not be parsed.");
                         }
@@ -4548,7 +4541,334 @@ sap.ui.define([
             });
         },
 
-        _processImportedTickets: async function (dataArray) {
+        // Scans a freshly parsed ticket import file for modules/employee names that don't already
+        // belong to this project. If any are found, opens a confirmation dialog before importing;
+        // otherwise imports immediately (unchanged fast path).
+        _checkImportDiscrepancies: function (aRows, oMapping, sProjectId) {
+            const oModel = this.getView().getModel();
+            const aProjects = oModel.getProperty("/projects") || [];
+            const oProject = aProjects.find(p => p.id === sProjectId);
+            const aResources = oModel.getProperty("/resources") || [];
+            const aKnownModules = this._getTicketModulesForProject(oProject).map(m => (m || "").toLowerCase().trim());
+
+            const mUnmatchedModules = new Map();
+            const mUnmatchedNames = new Map();
+
+            aRows.forEach((row) => {
+                const ticketNo = this._getMappedValue(row, oMapping.ticketNo);
+                const desc = this._getMappedValue(row, oMapping.description);
+                if (!ticketNo && !desc) return;
+
+                const module = this._getMappedValue(row, oMapping.module);
+                const resourceStr = this._getMappedValue(row, oMapping.resource);
+                const onBehalfStr = this._getMappedValue(row, oMapping.onBehalfOf);
+
+                if (module && aKnownModules.indexOf(module.toLowerCase().trim()) === -1) {
+                    mUnmatchedModules.set(module.toLowerCase().trim(), module);
+                }
+                [resourceStr, onBehalfStr].forEach((sName) => {
+                    if (!sName) return;
+                    const sKey = sName.toLowerCase().trim();
+                    const bMatches = aResources.some(r => r.name && r.name.toLowerCase().trim() === sKey);
+                    if (!bMatches) {
+                        mUnmatchedNames.set(sKey, sName);
+                    }
+                });
+            });
+
+            if (mUnmatchedModules.size === 0 && mUnmatchedNames.size === 0) {
+                this._processImportedTickets(aRows, oMapping);
+                return;
+            }
+
+            oModel.setProperty("/importReconcile/pending", { rows: aRows, mapping: oMapping, projectId: sProjectId });
+            oModel.setProperty("/importReconcile/modules", Array.from(mUnmatchedModules.values()).map(m => ({ module: m, add: true })));
+            oModel.setProperty("/importReconcile/employees", Array.from(mUnmatchedNames.values()).map(n => ({ name: n, resourceId: "" })));
+            oModel.setProperty("/importReconcile/resourceOptions", [{ id: "", name: "-- Skip --" }].concat(aResources));
+
+            if (!this._oImportReconcileDialog) {
+                this.loadFragment({
+                    name: "projectmanagement.view.fragments.ImportReconcile"
+                }).then(function (oDialog) {
+                    this._oImportReconcileDialog = oDialog;
+                    this.getView().addDependent(this._oImportReconcileDialog);
+                    this._oImportReconcileDialog.open();
+                }.bind(this));
+            } else {
+                this._oImportReconcileDialog.open();
+            }
+        },
+
+        onCancelImportReconcile: function () {
+            if (this._oImportReconcileDialog) {
+                this._oImportReconcileDialog.close();
+            }
+            const oModel = this.getView().getModel();
+            oModel.setProperty("/importReconcile", { pending: null, modules: [], employees: [], resourceOptions: [] });
+            MessageToast.show("Import cancelled.");
+        },
+
+        onConfirmImportReconcile: async function () {
+            const oModel = this.getView().getModel();
+            const oPending = oModel.getProperty("/importReconcile/pending");
+            const aModules = oModel.getProperty("/importReconcile/modules") || [];
+            const aEmployees = oModel.getProperty("/importReconcile/employees") || [];
+
+            if (this._oImportReconcileDialog) {
+                this._oImportReconcileDialog.close();
+            }
+
+            if (!oPending) {
+                oModel.setProperty("/importReconcile", { pending: null, modules: [], employees: [], resourceOptions: [] });
+                return;
+            }
+
+            const oODataModel = this._getODataModel();
+            const aAllocations = oModel.getProperty("/allocations") || [];
+
+            aModules.filter(m => m.add).forEach((m) => {
+                this._createEntry(oODataModel, "/ProjectRoles", {
+                    project_ID: oPending.projectId,
+                    role: m.module,
+                    count: 1
+                });
+            });
+
+            const mResolvedNames = {};
+            aEmployees.filter(e => e.resourceId).forEach((e) => {
+                mResolvedNames[e.name.toLowerCase().trim()] = e.resourceId;
+                const bAlreadyAllocated = aAllocations.some(a => a.projectId === oPending.projectId && a.resourceId === e.resourceId);
+                if (!bAlreadyAllocated) {
+                    // Backend requires Allocations.hours > 0 (project-manager-service.js); 1 is a
+                    // nominal placeholder here, editable later via Allocate Resource.
+                    this._createEntry(oODataModel, "/Allocations", {
+                        project_ID: oPending.projectId,
+                        resource_ID: e.resourceId,
+                        role: "",
+                        hours: 1
+                    });
+                }
+            });
+
+            oModel.setProperty("/importReconcile", { pending: null, modules: [], employees: [], resourceOptions: [] });
+
+            try {
+                await oODataModel.submitBatch(BATCH_GROUP);
+            } catch (err) {
+                // A failed request in an "$auto" group keeps retrying automatically until it's
+                // explicitly discarded — without this, every later create/delete in the app would
+                // silently queue behind it and fail the same way until the page is reloaded.
+                oODataModel.resetChanges(BATCH_GROUP);
+                MessageToast.show("Failed to save module/resource updates. Import cancelled.");
+                console.error("Import reconcile batch error", err);
+                return;
+            }
+
+            await this._processImportedTickets(oPending.rows, oPending.mapping, mResolvedNames);
+        },
+
+        // Reads this project's saved TicketImportTemplates row (set up from the Create/Edit Project
+        // dialog) and returns it as a {date, module, ticketNo, ...} header map, or null if the project
+        // has no mapping configured yet (or every field is blank).
+        _getTicketImportMappingForProject: function (sProjectId) {
+            const oModel = this.getView().getModel();
+            const aTicketImportTemplates = oModel.getProperty("/ticketImportTemplates") || [];
+            const oRow = aTicketImportTemplates.find(t => t.project_ID === sProjectId);
+            if (!oRow) return null;
+
+            const oMapping = {};
+            let bHasAny = false;
+            this._TICKET_IMPORT_FIELDS.forEach((oField) => {
+                const sHeader = oRow[oField.headerField] || "";
+                oMapping[oField.key] = sHeader;
+                if (sHeader) bHasAny = true;
+            });
+            return bHasAny ? oMapping : null;
+        },
+
+        // Opens the header-mapping dialog from the Create/Edit Project dialog's "Ticket Import Mapping"
+        // section, for a freshly parsed sample file's headers. Defaults each field to (a) this project's
+        // already-drafted mapping if that header still exists in the new file, else (b) the legacy
+        // alias-based guess, else (c) unmapped. Confirming only updates the /newProject draft — it's
+        // persisted to TicketImportTemplates when the project itself is saved (see onSaveProject).
+        _openTicketImportMappingDialogForProject: function (aHeaders) {
+            const oModel = this.getView().getModel();
+            const oDraft = oModel.getProperty("/newProject/ticketImportMapping") || {};
+
+            const oMapping = {};
+            this._TICKET_IMPORT_FIELDS.forEach((oField) => {
+                const sSaved = oDraft[oField.key];
+                oMapping[oField.key] = (sSaved && aHeaders.indexOf(sSaved) !== -1)
+                    ? sSaved
+                    : this._findColumnHeader(aHeaders, oField.aliases);
+            });
+
+            const aHeaderOptions = [{ key: "", text: "-- Not mapped --" }].concat(
+                aHeaders.map((h) => ({ key: h, text: h }))
+            );
+
+            oModel.setProperty("/ticketImportMapping", oMapping);
+            oModel.setProperty("/ticketImportHeaderOptions", aHeaderOptions);
+
+            if (!this._oTicketImportMappingDialog) {
+                this.loadFragment({
+                    name: "projectmanagement.view.fragments.TicketImportMapping"
+                }).then(function (oDialog) {
+                    this._oTicketImportMappingDialog = oDialog;
+                    this.getView().addDependent(this._oTicketImportMappingDialog);
+                    this._oTicketImportMappingDialog.open();
+                }.bind(this));
+            } else {
+                this._oTicketImportMappingDialog.open();
+            }
+        },
+
+        onCancelTicketImportMapping: function () {
+            if (this._oTicketImportMappingDialog) {
+                this._oTicketImportMappingDialog.close();
+            }
+            const oModel = this.getView().getModel();
+            oModel.setProperty("/ticketImportMapping", {});
+            oModel.setProperty("/ticketImportHeaderOptions", []);
+        },
+
+        onConfirmTicketImportMapping: function () {
+            const oModel = this.getView().getModel();
+            const oMapping = oModel.getProperty("/ticketImportMapping") || {};
+
+            if (this._oTicketImportMappingDialog) {
+                this._oTicketImportMappingDialog.close();
+            }
+
+            oModel.setProperty("/newProject/ticketImportMapping", oMapping);
+            MessageToast.show("Ticket import mapping saved. It will apply once you save this project.");
+
+            oModel.setProperty("/ticketImportMapping", {});
+            oModel.setProperty("/ticketImportHeaderOptions", []);
+        },
+
+        onUploadProjectTicketMapping: function () {
+            const oUploader = this.byId("ticketImportMappingFileUploader");
+            oUploader.clear();
+            const oInput = oUploader.getFocusDomRef();
+            if (oInput) {
+                oInput.click();
+            } else {
+                // Fallback for hidden uploader (getFocusDomRef can return nothing when visible="false")
+                const oTempInput = document.createElement("input");
+                oTempInput.type = "file";
+                oTempInput.accept = ".xlsx,.xls,.csv";
+                oTempInput.style.display = "none";
+                document.body.appendChild(oTempInput);
+                const that = this;
+                oTempInput.onchange = function (e) {
+                    const file = e.target.files[0];
+                    if (file) that.onProjectTicketMappingExcelFile({ getParameter: function () { return [file]; } });
+                    document.body.removeChild(oTempInput);
+                };
+                oTempInput.click();
+            }
+        },
+
+        onProjectTicketMappingExcelFile: function (oEvent) {
+            const oFile = oEvent.getParameter("files") && oEvent.getParameter("files")[0];
+            if (!oFile) {
+                MessageToast.show("No file selected.");
+                return;
+            }
+
+            this._loadXLSXLibrary().then((XLSX) => {
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    try {
+                        const data = new Uint8Array(e.target.result);
+                        const workbook = XLSX.read(data, { type: 'array' });
+                        const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+                        const json = XLSX.utils.sheet_to_json(worksheet, { raw: false, defval: "" });
+
+                        if (!json || json.length === 0) {
+                            MessageToast.show("The file is empty or could not be parsed.");
+                            return;
+                        }
+
+                        this._openTicketImportMappingDialogForProject(Object.keys(json[0]));
+                    } catch (error) {
+                        sap.m.MessageBox.error("Error reading file. Ensure it's a valid Excel or CSV file.");
+                        console.error("Ticket import mapping parse error:", error);
+                    }
+                };
+                reader.readAsArrayBuffer(oFile);
+            }).catch(err => {
+                MessageToast.show("Parsing library load failed.");
+                console.error(err);
+            });
+        },
+
+        formatTicketImportMappingStatus: function (oMapping) {
+            const bAny = !!oMapping && this._TICKET_IMPORT_FIELDS.some((oField) => !!oMapping[oField.key]);
+            return bAny
+                ? "Column mapping configured for this project."
+                : "No column mapping configured yet — required before tickets can be imported for this project.";
+        },
+
+        formatTicketImportMappingButtonText: function (oMapping) {
+            const bAny = !!oMapping && this._TICKET_IMPORT_FIELDS.some((oField) => !!oMapping[oField.key]);
+            return bAny ? "Edit Template" : "Upload Sample File";
+        },
+
+        // Once a mapping is already saved for this project, editing it should just re-open the
+        // mapping dialog on the already-mapped column names — forcing a fresh sample-file upload
+        // just to tweak an existing mapping was the friction being fixed here. Only projects with
+        // no mapping yet go through the upload-a-sample-file flow.
+        onEditOrUploadProjectTicketMapping: function () {
+            const oModel = this.getView().getModel();
+            const oDraft = oModel.getProperty("/newProject/ticketImportMapping") || {};
+            const bHasMapping = this._TICKET_IMPORT_FIELDS.some((oField) => !!oDraft[oField.key]);
+
+            if (bHasMapping) {
+                const aHeaders = this._TICKET_IMPORT_FIELDS.map((oField) => oDraft[oField.key]).filter(Boolean);
+                this._openTicketImportMappingDialogForProject(aHeaders);
+            } else {
+                this.onUploadProjectTicketMapping();
+            }
+        },
+
+        // Upserts a project's header mapping into TicketImportTemplates. Called from onSaveProject with
+        // the /newProject draft (see _openTicketImportMappingDialogForProject for how that draft is built).
+        _saveTicketImportMapping: function (oODataModel, sProjectId, oMapping) {
+            const oModel = this.getView().getModel();
+            const aTicketImportTemplates = oModel.getProperty("/ticketImportTemplates") || [];
+            const oExisting = aTicketImportTemplates.find(t => t.project_ID === sProjectId);
+
+            const oHeaders = {};
+            this._TICKET_IMPORT_FIELDS.forEach((oField) => {
+                oHeaders[oField.headerField] = oMapping[oField.key] || "";
+            });
+
+            if (oExisting) {
+                const oCtx = oODataModel.bindContext("/TicketImportTemplates(" + oExisting.ID + ")").getBoundContext();
+                Object.keys(oHeaders).forEach((sKey) => oCtx.setProperty(sKey, oHeaders[sKey]));
+                Object.assign(oExisting, oHeaders);
+            } else {
+                this._createEntry(oODataModel, "/TicketImportTemplates", Object.assign({ project_ID: sProjectId }, oHeaders));
+                aTicketImportTemplates.push(Object.assign({ project_ID: sProjectId }, oHeaders));
+                oModel.setProperty("/ticketImportTemplates", aTicketImportTemplates);
+            }
+        },
+
+        // Resolves a raw name from an import file to a resource: first by exact-ish name match
+        // against known resources, falling back to the user's picks from the discrepancy-resolution
+        // dialog (mResolvedNames: lowercased-trimmed name -> resourceId) for names that didn't match.
+        _resolveImportResource: function (sName, aResources, mResolvedNames) {
+            if (!sName) return null;
+            const sKey = sName.toLowerCase().trim();
+            const oDirectMatch = aResources.find(r => r.name && r.name.toLowerCase().trim() === sKey);
+            if (oDirectMatch) return oDirectMatch;
+            const sResolvedId = mResolvedNames ? mResolvedNames[sKey] : null;
+            return sResolvedId ? aResources.find(r => r.id === sResolvedId) || null : null;
+        },
+
+        _processImportedTickets: async function (dataArray, oMapping, mResolvedNames) {
             const oModel = this.getView().getModel();
             const aProjects = oModel.getProperty("/projects") || [];
             const aResources = oModel.getProperty("/resources") || [];
@@ -4561,91 +4881,24 @@ sap.ui.define([
                 return;
             }
 
-            // If the project has a ticket template assigned, use template-header-based
-            // column matching; otherwise fall through to the legacy import path.
-            const aTicketTemplates = oModel.getProperty("/ticketTemplates") || [];
-            const oTemplate = oProject.ticketTemplateId
-                ? aTicketTemplates.find(t => t.id === oProject.ticketTemplateId)
-                : null;
-
-            if (oTemplate && oTemplate.items && oTemplate.items.length) {
-                // ---- Template-header-based import ----
-                await this._processImportedTicketsWithTemplate(dataArray, oProject, oTemplate, aResources, oODataModel);
-            } else {
-                // ---- Legacy import (no template) ----
-                await this._processImportedTicketsLegacy(dataArray, oProject, aResources, oODataModel);
-            }
-        },
-
-        /**
-         * Template-header-based import: matches Excel column headers against the
-         * project's ticket template headers. Each matched column + non-empty cell
-         * creates a ticket with that header as the module.
-         */
-        _processImportedTicketsWithTemplate: async function (dataArray, oProject, oTemplate, aResources, oODataModel) {
-            // Build a map of template header names (lowercased) → original template item
-            const aTemplateItems = oTemplate.items || [];
-            const mTemplateHeaderMap = {};
-            aTemplateItems.forEach(function (item) {
-                if (item.module) {
-                    mTemplateHeaderMap[item.module.toLowerCase().trim()] = item;
-                }
-            });
-
-            // Get the Excel column names from the first row
-            const aExcelColumns = dataArray.length > 0 ? Object.keys(dataArray[0]) : [];
-
-            // Find which Excel columns match template headers (case-insensitive)
-            const aMatchedColumns = []; // { excelCol: string, templateItem: object }
-            aExcelColumns.forEach(function (col) {
-                const sColLower = col.toLowerCase().trim();
-                if (mTemplateHeaderMap[sColLower]) {
-                    aMatchedColumns.push({
-                        excelCol: col,
-                        templateItem: mTemplateHeaderMap[sColLower]
-                    });
-                }
-            });
-
-            // If no columns matched, show error with expected headers
-            if (aMatchedColumns.length === 0) {
-                var aExpectedHeaders = aTemplateItems.map(function (it) { return it.module; });
-                MessageBox.error(
-                    "None of the Excel column headers match the project's template headers.\n\n" +
-                    "Expected headers:\n" +
-                    aExpectedHeaders.map(function (h, i) { return (i + 1) + ". " + h; }).join("\n") + "\n\n" +
-                    "Found in Excel:\n" +
-                    aExcelColumns.map(function (h, i) { return (i + 1) + ". " + h; }).join("\n") + "\n\n" +
-                    "Please update your Excel column headers to match the template headers and try again.",
-                    { title: "Header Mismatch" }
-                );
-                return;
-            }
-
-            // Bind list with explicit update group to prevent auto-submission
-            const oListBinding = oODataModel.bindList("/Tickets", null, [], [], { $$updateGroupId: BATCH_GROUP });
-
             let iCount = 0;
-            let iRowIndex = 0;
-            let bErrorOccurred = false;
+            let iSkipped = 0;
 
-            try {
-                for (const row of dataArray) {
-                    iRowIndex++;
-                    const dateRaw = this._findColumnValue(row, ["Date", "Created At", "date", "Date Ref", "Date Logged", "Created", "Opened"]);
-                    const ticketNo = this._findColumnValue(row, ["Ticket No", "Ticket Ref", "Reference", "ID", "ticketNo", "Ticket #", "Number"]);
-                    const resourceStr = this._findColumnValue(row, ["Resource", "Employee", "Assigned To", "Owner", "resource", "Assigned Resource", "Assign", "Assigned to"]);
-                    const onBehalfStr = this._findColumnValue(row, ["On Behalf Of", "Requested By", "Client", "onBehalfOf", "Raised By", "Re-Assign"]);
-                    const hoursRaw = this._findColumnValue(row, ["Hours", "Planned Hour", "Planned Hours", "Estimate", "Time", "hours"]);
-                    const priorityRaw = this._findColumnValue(row, ["Priority"]);
-                    const statusRaw = this._findColumnValue(row, ["Status", "State"]);
+            for (const row of dataArray) {
+                // Pull each field from the user-confirmed header mapping
+                const dateRaw = this._getMappedValue(row, oMapping.date);
+                const module = this._getMappedValue(row, oMapping.module);
+                const ticketNo = this._getMappedValue(row, oMapping.ticketNo);
+                const desc = this._getMappedValue(row, oMapping.description);
+                const resourceStr = this._getMappedValue(row, oMapping.resource);
+                const onBehalfStr = this._getMappedValue(row, oMapping.onBehalfOf);
+                const hoursRaw = this._getMappedValue(row, oMapping.hours);
+                const priorityRaw = this._getMappedValue(row, oMapping.priority);
+                const statusRaw = this._getMappedValue(row, oMapping.status);
 
-                    const matchedRes = aResources.find(function (r) {
-                        return r.name && resourceStr && r.name.toLowerCase().trim() === resourceStr.toLowerCase().trim();
-                    });
-                    const matchedBehalf = aResources.find(function (r) {
-                        return onBehalfStr && r.name && r.name.toLowerCase().trim() === onBehalfStr.toLowerCase().trim();
-                    });
+                if (ticketNo || desc) {
+                    const matchedRes = this._resolveImportResource(resourceStr, aResources, mResolvedNames);
+                    const matchedBehalf = this._resolveImportResource(onBehalfStr, aResources, mResolvedNames);
 
                     let ticketStatus = "Not Started";
                     if (statusRaw) {
@@ -4655,181 +4908,51 @@ sap.ui.define([
                         else if (s.includes("pend") || s.includes("hold") || s.includes("paus")) ticketStatus = "Paused";
                     }
 
-                    // For each matched template header column, create a ticket if the cell has data
-                    for (const oMatch of aMatchedColumns) {
-                        const sCellValue = (row[oMatch.excelCol] || "").toString().trim();
-                        if (!sCellValue) continue; // skip empty cells
-
-                        const oTplItem = oMatch.templateItem;
-
-                        let ticketPriority = priorityRaw ? null : (oTplItem.defaultPriority || "Medium");
-                        if (priorityRaw) {
-                            const p = priorityRaw.toLowerCase();
-                            if (p.includes("high") || p.includes("critical") || p.includes("urgent")) ticketPriority = "High";
-                            else if (p.includes("low") || p.includes("minor")) ticketPriority = "Low";
-                            else ticketPriority = "Medium";
-                        }
-                        ticketPriority = ticketPriority || "Medium";
-
-                        const iHours = parseInt(hoursRaw, 10) || (oTplItem.defaultHours || 0);
-
-                        oListBinding.create({
-                            project_ID: oProject.id,
-                            date: this._formatDateForOData(dateRaw) || this._formatDateForOData(new Date()),
-                            module: oTplItem.module.substring(0, 50),
-                            ticketNo: (ticketNo || "TKT-" + iRowIndex).toString().substring(0, 50),
-                            description: sCellValue.substring(0, 500),
-                            resource_ID: matchedRes ? matchedRes.id : null,
-                            onBehalfOf_ID: matchedBehalf ? matchedBehalf.id : null,
-                            hours: iHours,
-                            priority: ticketPriority,
-                            status: ticketStatus
-                        });
-                        iCount++;
-
-                        // Chunk execution: Submit batch every 50 tickets to prevent payload/timeout errors
-                        if (iCount % 50 === 0) {
-                            await oODataModel.submitBatch(BATCH_GROUP);
-                            if (oODataModel.hasPendingChanges(BATCH_GROUP)) {
-                                oODataModel.resetChanges(BATCH_GROUP);
-                                throw new Error("Some tickets failed server validation.");
-                            }
-                        }
+                    let ticketPriority = "Medium";
+                    if (priorityRaw) {
+                        const p = priorityRaw.toLowerCase();
+                        if (p.includes("high") || p.includes("critical") || p.includes("urgent")) ticketPriority = "High";
+                        else if (p.includes("low") || p.includes("minor")) ticketPriority = "Low";
+                        else ticketPriority = "Medium";
                     }
-                }
 
-                // Submit any remaining tickets
-                if (oODataModel.hasPendingChanges(BATCH_GROUP)) {
-                    await oODataModel.submitBatch(BATCH_GROUP);
-                    if (oODataModel.hasPendingChanges(BATCH_GROUP)) {
-                        oODataModel.resetChanges(BATCH_GROUP);
-                        throw new Error("Some remaining tickets failed server validation.");
-                    }
+                    const iHours = parseInt(hoursRaw, 10) || 0;
+
+                    this._createEntry(oODataModel, "/Tickets", {
+                        project_ID: oProject.id,
+                        date: this._formatDateForOData(dateRaw) || this._formatDateForOData(new Date()),
+                        module: (module || "Imported").toString().substring(0, 50),
+                        ticketNo: (ticketNo || "TKT-GEN").toString().substring(0, 50),
+                        description: desc ? desc.toString().substring(0, 500) : "",
+                        resource_ID: matchedRes ? matchedRes.id : null,
+                        onBehalfOf_ID: matchedBehalf ? matchedBehalf.id : null,
+                        hours: iHours,
+                        priority: ticketPriority,
+                        status: ticketStatus
+                    });
+                    iCount++;
+                } else {
+                    iSkipped++;
                 }
-            } catch (err) {
-                bErrorOccurred = true;
-                MessageToast.show("Error saving imported tickets. Imported only " + iCount + " ticket(s).");
-                console.error("Ticket import OData error", err);
             }
 
-            if (!bErrorOccurred && iCount > 0) {
-                var aMatchedNames = aMatchedColumns.map(function (m) { return m.templateItem.module; });
-                MessageToast.show("Successfully imported " + iCount + " ticket(s) into " + oProject.name + " (Matched headers: " + aMatchedNames.join(", ") + ").");
-            } else if (!bErrorOccurred && iCount === 0) {
-                MessageToast.show("No ticket data found under the matched header columns. Ensure cells are not empty.");
-            }
-
-            // Refresh data in both success and partial-success scenarios
             if (iCount > 0) {
-                await this._loadBackendData();
-            }
-        },
-
-        /**
-         * Legacy import path — used when the project has no ticket template.
-         * Parses rows using the traditional column-name candidates (Module, Ticket No, etc.).
-         */
-        _processImportedTicketsLegacy: async function (dataArray, oProject, aResources, oODataModel) {
-            // Bind list with explicit update group to prevent auto-submission
-            const oListBinding = oODataModel.bindList("/Tickets", null, [], [], { $$updateGroupId: BATCH_GROUP });
-
-            let iCount = 0;
-            let iSkipped = 0;
-            let bErrorOccurred = false;
-
-            try {
-                for (const row of dataArray) {
-                    const dateRaw = this._findColumnValue(row, ["Date", "Created At", "date", "Date Ref", "Date Logged", "Created", "Opened"]);
-                    const module = this._findColumnValue(row, ["Module", "Area", "Category", "module", "Module Name", "Task type", "Assignment group"]);
-                    const ticketNo = this._findColumnValue(row, ["Ticket No", "Ticket Ref", "Reference", "ID", "ticketNo", "Ticket #", "Number"]);
-                    const desc = this._findColumnValue(row, ["Description", "Descrption", "Ticket Description", "Summary", "Details", "description", "Subject", "Desc", "Task Description", "Ticket Desc", "Short Description"]);
-                    const resourceStr = this._findColumnValue(row, ["Resource", "Employee", "Assigned To", "Owner", "resource", "Assigned Resource", "Assign", "Assigned to"]);
-                    const onBehalfStr = this._findColumnValue(row, ["On Behalf Of", "Requested By", "Client", "onBehalfOf", "Raised By", "Re-Assign"]);
-                    const hoursRaw = this._findColumnValue(row, ["Hours", "Planned Hour", "Planned Hours", "Estimate", "Time", "hours"]);
-                    const priorityRaw = this._findColumnValue(row, ["Priority"]);
-                    const statusRaw = this._findColumnValue(row, ["Status", "State"]);
-
-                    if (ticketNo || desc) {
-                        const matchedRes = aResources.find(r =>
-                            r.name && resourceStr &&
-                            r.name.toLowerCase().trim() === resourceStr.toLowerCase().trim()
-                        );
-
-                        const matchedBehalf = aResources.find(r =>
-                            onBehalfStr && r.name &&
-                            r.name.toLowerCase().trim() === onBehalfStr.toLowerCase().trim()
-                        );
-
-                        let ticketStatus = "Not Started";
-                        if (statusRaw) {
-                            const s = statusRaw.toLowerCase();
-                            if (s.includes("progress") || s.includes("active") || s.includes("working")) ticketStatus = "Working";
-                            else if (s.includes("clos") || s.includes("resolv") || s.includes("complet") || s.includes("done")) ticketStatus = "Completed";
-                            else if (s.includes("pend") || s.includes("hold") || s.includes("paus")) ticketStatus = "Paused";
-                        }
-
-                        let ticketPriority = "Medium";
-                        if (priorityRaw) {
-                            const p = priorityRaw.toLowerCase();
-                            if (p.includes("high") || p.includes("critical") || p.includes("urgent")) ticketPriority = "High";
-                            else if (p.includes("low") || p.includes("minor")) ticketPriority = "Low";
-                            else ticketPriority = "Medium";
-                        }
-
-                        const iHours = parseInt(hoursRaw, 10) || 0;
-
-                        oListBinding.create({
-                            project_ID: oProject.id,
-                            date: this._formatDateForOData(dateRaw) || this._formatDateForOData(new Date()),
-                            module: (module || "Imported").toString().substring(0, 50),
-                            ticketNo: (ticketNo || "TKT-GEN").toString().substring(0, 50),
-                            description: desc ? desc.toString().substring(0, 500) : "",
-                            resource_ID: matchedRes ? matchedRes.id : null,
-                            onBehalfOf_ID: matchedBehalf ? matchedBehalf.id : null,
-                            hours: iHours,
-                            priority: ticketPriority,
-                            status: ticketStatus
-                        });
-                        iCount++;
-
-                        // Chunk execution: Submit batch every 50 tickets to prevent payload/timeout errors
-                        if (iCount % 50 === 0) {
-                            await oODataModel.submitBatch(BATCH_GROUP);
-                            if (oODataModel.hasPendingChanges(BATCH_GROUP)) {
-                                oODataModel.resetChanges(BATCH_GROUP);
-                                throw new Error("Some tickets failed server validation.");
-                            }
-                        }
-                    } else {
-                        iSkipped++;
-                    }
-                }
-
-                // Submit any remaining tickets
-                if (oODataModel.hasPendingChanges(BATCH_GROUP)) {
+                try {
+                    // Using $auto group which is defined as a constant
                     await oODataModel.submitBatch(BATCH_GROUP);
-                    if (oODataModel.hasPendingChanges(BATCH_GROUP)) {
-                        oODataModel.resetChanges(BATCH_GROUP);
-                        throw new Error("Some remaining tickets failed server validation.");
-                    }
+                    let sMsg = "Imported " + iCount + " tickets into " + oProject.name + ".";
+                    if (iSkipped > 0) sMsg += " Skipped " + iSkipped + " invalid row(s).";
+                    MessageToast.show(sMsg);
+                    await this._loadBackendData();
+                } catch (err) {
+                    // See onConfirmImportReconcile for why this reset is needed: a failed "$auto"
+                    // request retries forever otherwise, silently blocking every later change.
+                    oODataModel.resetChanges(BATCH_GROUP);
+                    MessageToast.show("Failed to save imported tickets to database.");
+                    console.error("Ticket import OData error", err);
                 }
-            } catch (err) {
-                bErrorOccurred = true;
-                MessageToast.show("Error saving imported tickets. Imported only " + iCount + " ticket(s).");
-                console.error("Ticket import OData error", err);
-            }
-
-            if (!bErrorOccurred && iCount > 0) {
-                let sMsg = "Successfully imported " + iCount + " tickets into " + oProject.name + ".";
-                if (iSkipped > 0) sMsg += " Skipped " + iSkipped + " invalid row(s).";
-                MessageToast.show(sMsg);
-            } else if (!bErrorOccurred && iCount === 0) {
-                MessageToast.show("No valid ticket data found in the file.");
-            }
-
-            // Refresh data in both success and partial-success scenarios
-            if (iCount > 0) {
-                await this._loadBackendData();
+            } else {
+                MessageToast.show("No valid tickets found. Please check your column headers (Ticket No, Description, etc.)");
             }
         },
 

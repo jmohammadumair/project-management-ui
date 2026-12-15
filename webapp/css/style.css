@@ -311,10 +311,14 @@
     justify-content: flex-end !important;
 }
 
-/* Prevent the dialog content section from clipping the footer */
-.sapMDialog>.sapMDialogSection {
-    overflow: visible !important;
-}
+/* NOTE: intentionally not overriding .sapMDialogSection's overflow here.
+   UI5's Dialog manages that element's scrolling itself via an inline style set
+   at runtime (based on available viewport height); an !important rule here —
+   any value — permanently wins over that inline style and breaks scrolling,
+   either by clipping overflow content (hidden) or letting the whole dialog
+   balloon past the viewport with no scrollbar (visible), which is what was
+   happening before this comment. The footer is a flex sibling of this
+   section, not nested inside it, so this element was never actually clipping it. */
 
 /* Ensure the dialog scroll container doesn't eat into footer space */
 .sapMDialog .sapMDialogScroll {
@@ -615,45 +619,6 @@
     font-size: 0.75rem !important;
     color: #6b7280 !important;
     line-height: 1 !important;
-}
-
-/* =============================================
-   TICKETS TABLE: Horizontal Scroll Wrapper
-   ============================================= */
-
-.ticketsTableScroll {
-    overflow-x: auto !important;
-    overflow-y: visible !important;
-    width: 100% !important;
-    border: 1px solid #e5e7eb;
-    border-radius: 10px;
-    background-color: #ffffff;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
-}
-
-/* Slim custom scrollbar */
-.ticketsTableScroll::-webkit-scrollbar {
-    height: 8px;
-}
-
-.ticketsTableScroll::-webkit-scrollbar-track {
-    background: #f1f5f9;
-    border-radius: 0 0 10px 10px;
-}
-
-.ticketsTableScroll::-webkit-scrollbar-thumb {
-    background: linear-gradient(135deg, #94a3b8, #64748b);
-    border-radius: 4px;
-}
-
-.ticketsTableScroll::-webkit-scrollbar-thumb:hover {
-    background: linear-gradient(135deg, #64748b, #475569);
-}
-
-/* Ensure inner table doesn't shrink below its natural width */
-.ticketsTableScroll > .sapMList,
-.ticketsTableScroll .sapMListTbl {
-    min-width: 900px !important;
 }
 
 /* =============================================
