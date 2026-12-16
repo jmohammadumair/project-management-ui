@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://sap.github.io/ui5-tooling/schema/ui5.yaml.json
+3# yaml-language-server: $schema=https://sap.github.io/ui5-tooling/schema/ui5.yaml.json
 
 specVersion: "4.0"
 metadata:
@@ -17,8 +17,7 @@ server:
           url: https://ui5.sap.com
         backend:
           - path: /browse
-            url: http://localhost:4004
-            # url: https://ed5141e1trial-dev-project-management-capm-srv.cfapps.us10-001.hana.ondemand.com/
+            url: https://org-build-stefbuildjs-build-project-management-capm-srv.cfapps.us10-001.hana.ondemand.com
     - name: fiori-tools-appreload
       afterMiddleware: compression
       configuration:
