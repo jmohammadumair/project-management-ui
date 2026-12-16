@@ -1,3 +1,27 @@
+/* ============================================================================
+ * View1.controller.js — Main Application Controller
+ * TABLE OF CONTENTS (Section Navigation Index)
+ * ============================================================================
+ *   1. Constants & Ticket Import Field Definitions............ Line   37
+ *   2. OData V4 Helpers, Date & LocalStorage Utilities........ Line   59
+ *   3. Controller Initialization & Backend Data Loading....... Line  191
+ *   4. Analytics, Projections & Portfolio Filters............. Line  586
+ *   5. Dialog Fragment Helpers................................ Line  741
+ *   6. Projects CRUD & Required Roles......................... Line  759
+ *   7. Templates CRUD & CSV Template Import................... Line  947
+ *   8. Project Deletion....................................... Line 1326
+ *   9. Resources CRUD & Price Profile Calculation............. Line 1470
+ *   10. Resource Allocations CRUD............................. Line 1686
+ *   11. Project WBS Scheduling, CRUD & Excel/CSV Import....... Line 1845
+ *   12. Timeline / Gantt Chart Computation.................... Line 2680
+ *   13. Value Formatters (Currency & Date).................... Line 2902
+ *   14. My Timesheet — Employee Tasks, Timers & Work Logs..... Line 2920
+ *   15. E-Diary — Consolidated Reporting, Filters & Deletion.. Line 3552
+ *   16. Tickets Allocation — Multi-Assignee, Status & CRUD.... Line 3894
+ *   17. Tickets Excel/CSV Import, Mapping & Reconciliation.... Line 4541
+ *   18. Decimal Formatter..................................... Line 5034
+ * ============================================================================ */
+
 sap.ui.define([
     "sap/ui/core/mvc/Controller",
     "sap/ui/model/json/JSONModel",
@@ -10,6 +34,9 @@ sap.ui.define([
     const BATCH_GROUP = "$auto";
 
     return Controller.extend("projectmanagement.controller.View1", {
+        // ============================================================================
+        // SECTION 1. Constants & Ticket Import Field Definitions
+        // ============================================================================
         _customRolesStorageKey: "customRoles",
 
         // Target fields for the Tickets Allocation import mapping dialog. `headerField` is the
@@ -29,6 +56,9 @@ sap.ui.define([
             { key: "status", label: "Status", headerField: "statusHeader", aliases: ["Status", "State"] }
         ],
 
+        // ============================================================================
+        // SECTION 2. OData V4 Helpers, Date & LocalStorage Utilities
+        // ============================================================================
         _getODataModel: function () {
             const oComp = this.getOwnerComponent();
             // Use getModel() with no args to avoid "sModelName must be a string or omitted" when "" is not accepted
@@ -158,6 +188,9 @@ sap.ui.define([
             return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
         },
 
+        // ============================================================================
+        // SECTION 3. Controller Initialization & Backend Data Loading
+        // ============================================================================
         onInit() {
             const oData = {
                 activeTab: "projects",
@@ -550,6 +583,9 @@ sap.ui.define([
             }
         },
 
+        // ============================================================================
+        // SECTION 4. Analytics, Projections & Portfolio Filters
+        // ============================================================================
         getWorkingHours: function (startStr, endStr) {
             if (!startStr || !endStr) return 0;
             const s = new Date(startStr + 'T00:00:00');
@@ -702,6 +738,9 @@ sap.ui.define([
             this._calculateAnalytics();
         },
 
+        // ============================================================================
+        // SECTION 5. Dialog Fragment Helpers
+        // ============================================================================
         _openDialog: function (sFragmentName) {
             const oView = this.getView();
             const sPath = "projectmanagement.view.fragments." + sFragmentName;
@@ -717,6 +756,9 @@ sap.ui.define([
 
         onCloseDialog: function (oEvent) { oEvent.getSource().getParent().close(); },
 
+        // ============================================================================
+        // SECTION 6. Projects CRUD & Required Roles
+        // ============================================================================
         onAddProject: function () {
             const oModel = this.getView().getModel();
             const aProjects = oModel.getProperty("/projects") || [];
@@ -902,6 +944,9 @@ sap.ui.define([
             });
         },
 
+        // ============================================================================
+        // SECTION 7. Templates CRUD & CSV Template Import
+        // ============================================================================
         // --- Template UI Logic ---
         onAddNewTemplate: function () {
             const oModel = this.getView().getModel();
@@ -1278,6 +1323,9 @@ sap.ui.define([
             reader.readAsText(file);
         },
 
+        // ============================================================================
+        // SECTION 8. Project Deletion
+        // ============================================================================
         onDeleteProject: function (oEvent) {
             let oItem = oEvent.getSource();
             while (oItem && !oItem.getBindingContext) {
@@ -1419,6 +1467,9 @@ sap.ui.define([
             });
         },
 
+        // ============================================================================
+        // SECTION 9. Resources CRUD & Price Profile Calculation
+        // ============================================================================
         onAddResource: function () {
             const oModel = this.getView().getModel();
             const aResources = oModel.getProperty("/resources") || [];
@@ -1632,6 +1683,9 @@ sap.ui.define([
             }
         },
 
+        // ============================================================================
+        // SECTION 10. Resource Allocations CRUD
+        // ============================================================================
         onAddAllocation: function () {
             this.getView().getModel().setProperty("/newAllocation", { projectId: "" });
             this.getView().getModel().setProperty("/newAllocationSlots", []);
@@ -1788,6 +1842,9 @@ sap.ui.define([
             }
         },
 
+        // ============================================================================
+        // SECTION 11. Project WBS Scheduling, CRUD & Excel/CSV Import
+        // ============================================================================
         // --- WBS Logic ---
         onWbsProjectChange: function () {
             this._computeWbsTasks();
@@ -2620,6 +2677,9 @@ sap.ui.define([
             }
         },
 
+        // ============================================================================
+        // SECTION 12. Timeline / Gantt Chart Computation
+        // ============================================================================
         onTimelineProjectChange: function () {
             this._computeTimelineData();
         },
@@ -2839,6 +2899,9 @@ sap.ui.define([
             }, 200);
         },
 
+        // ============================================================================
+        // SECTION 13. Value Formatters (Currency & Date)
+        // ============================================================================
         formatCurrency: function (value) {
             if (value === null || value === undefined) return "";
             // Changed formatting to include .00 exactly like your images
@@ -2854,6 +2917,9 @@ sap.ui.define([
             if (isNaN(oDate.getTime())) return "";
             return DateFormat.getDateInstance({ style: "medium" }).format(oDate);
         },
+        // ============================================================================
+        // SECTION 14. My Timesheet — Employee Tasks, Timers & Work Logs
+        // ============================================================================
         onEmployeeResourceChange: function () {
             this.getView().getModel().setProperty("/onBehalfOfId", ""); // Reset on behalf when primary changes
             this._computeEmployeeTasks();
@@ -3483,6 +3549,9 @@ sap.ui.define([
             this.byId("ManualLogWorkDialog").close();
         },
 
+        // ============================================================================
+        // SECTION 15. E-Diary — Consolidated Reporting, Filters & Deletion
+        // ============================================================================
         _computeTimesheetData: function () {
             const oModel = this.getView().getModel();
             const workLogs = oModel.getProperty("/workLogs") || [];
@@ -3822,6 +3891,9 @@ sap.ui.define([
             });
         },
 
+        // ============================================================================
+        // SECTION 16. Tickets Allocation — Multi-Assignee, Status & CRUD
+        // ============================================================================
         // --- Tickets Allocation Logic ---
         _computeTicketsForSelectedProject: function () {
             const oModel = this.getView().getModel();
@@ -4466,6 +4538,9 @@ sap.ui.define([
             }
         },
 
+        // ============================================================================
+        // SECTION 17. Tickets Excel/CSV Import, Mapping & Reconciliation
+        // ============================================================================
         onImportTicketsCSV: function () {
             const sProjectId = this.getView().getModel().getProperty("/ticketsSelectedProjectId");
             if (!sProjectId) {
@@ -4956,6 +5031,9 @@ sap.ui.define([
             }
         },
 
+        // ============================================================================
+        // SECTION 18. Decimal Formatter
+        // ============================================================================
         formatDecimal: function (value) {
             if (value === null || value === undefined) return "0.00";
             return parseFloat(value).toFixed(2);

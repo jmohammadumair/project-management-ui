@@ -1,3 +1,22 @@
+<!-- ========================================================================== -->
+<!-- View1.view.xml — Main Application View                                     -->
+<!-- TABLE OF CONTENTS (Section Navigation Index)                               -->
+<!-- ========================================================================== -->
+<!--   1. Top Navigation Bar................................... Line   29       -->
+<!--   2. Sub-Header & Global Allocate Resource Action......... Line   40       -->
+<!--   3. Main Navigation Tabs Container (IconTabBar).......... Line   51       -->
+<!--   4. Tab 1: Projections & Reports (KPIs & Filters)........ Line   58       -->
+<!--   4A. Sub-Tab: Resource Projections....................... Line  112       -->
+<!--   4B. Sub-Tab: Projects Projections....................... Line  152       -->
+<!--   5. Tab 2: Resources & Price Profiles.................... Line  195       -->
+<!--   6. Tab 3: Project Portfolio............................. Line  237       -->
+<!--   7. Tab 4: Project WBS (Hidden Planning Tab)............. Line  302       -->
+<!--   8. Tab 5: Timeline / Gantt Chart (Hidden Planning Tab).. Line  383       -->
+<!--   9. Tab 6: My Timesheet (Employee Workspace)............. Line  539       -->
+<!--   10. Tab 7: E-Diary (Read-Only Reporting Data)........... Line  733       -->
+<!--   11. Tab 8: Tickets Allocation........................... Line  866       -->
+<!-- ========================================================================== -->
+
 <mvc:View controllerName="projectmanagement.controller.View1"
     xmlns:mvc="sap.ui.core.mvc"
     xmlns="sap.m"
@@ -7,6 +26,9 @@
     
     <Page id="page" showHeader="false" class="customPageBackground">
         
+        <!-- ======================================================================== -->
+        <!-- SECTION 1. Top Navigation Bar                                            -->
+        <!-- ======================================================================== -->
         <HBox class="customTopBar" alignItems="Center" justifyContent="SpaceBetween">
             <HBox alignItems="Center">
                 <core:Icon src="sap-icon://stack" class="headerIcon sapUiSmallMarginEnd"/>
@@ -15,6 +37,9 @@
             <Avatar initials="JD" displaySize="XS" class="headerAvatar" />
         </HBox>
 
+        <!-- ======================================================================== -->
+        <!-- SECTION 2. Sub-Header & Global Allocate Resource Action                  -->
+        <!-- ======================================================================== -->
         <HBox class="customSubHeader" alignItems="Center" justifyContent="SpaceBetween" wrap="Wrap">
             <VBox class="sapUiSmallMarginBottom">
                 <Title text="Enterprise Project &amp; Resource Management" class="subHeaderTitle"/>
@@ -23,10 +48,16 @@
             <Button text="+ Allocate Resource" press="onAddAllocation" class="customPrimaryBtn sapUiTinyMarginBottom"/>
         </HBox>
 
+        <!-- ======================================================================== -->
+        <!-- SECTION 3. Main Navigation Tabs Container (IconTabBar)                   -->
+        <!-- ======================================================================== -->
         <VBox class="customContentArea">
             <IconTabBar id="idIconTabBar" class="customTabs" headerBackgroundDesign="Transparent" headerMode="Inline">
                 <items>
                     
+                    <!-- ======================================================================== -->
+                    <!-- SECTION 4. Tab 1: Projections & Reports (KPIs & Filters)                 -->
+                    <!-- ======================================================================== -->
                     <IconTabFilter text="Projections &amp; Reports" icon="sap-icon://bar-chart">
                         <VBox class="tableWrapper" spacing="Large">
                             
@@ -78,6 +109,9 @@
                             <IconTabBar class="innerProjectionsTabs" headerBackgroundDesign="Transparent" headerMode="Inline">
                                 <items>
 
+                                    <!-- ======================================================================== -->
+                                    <!-- SECTION 4A. Sub-Tab: Resource Projections                                -->
+                                    <!-- ======================================================================== -->
                                     <!-- Sub-Tab 1: Resource Projections -->
                                     <IconTabFilter text="Resource Projections" icon="sap-icon://employee-group">
                                         <Panel backgroundDesign="Solid" class="customPanel">
@@ -115,6 +149,9 @@
                                         </Panel>
                                     </IconTabFilter>
 
+                                    <!-- ======================================================================== -->
+                                    <!-- SECTION 4B. Sub-Tab: Projects Projections                                -->
+                                    <!-- ======================================================================== -->
                                     <!-- Sub-Tab 2: Projects Projections -->
                                     <IconTabFilter text="Projects Projections" icon="sap-icon://line-chart">
                                         <Panel backgroundDesign="Solid" class="customPanel">
@@ -155,6 +192,9 @@
                         </VBox>
                     </IconTabFilter>
 
+                    <!-- ======================================================================== -->
+                    <!-- SECTION 5. Tab 2: Resources & Price Profiles                             -->
+                    <!-- ======================================================================== -->
                     <IconTabFilter text="Resources" icon="sap-icon://group">
                         <VBox class="tableWrapper">
                             <HBox justifyContent="SpaceBetween" alignItems="Center" class="tableHeaderBar">
@@ -194,6 +234,9 @@
                         </VBox>
                     </IconTabFilter>
 
+                    <!-- ======================================================================== -->
+                    <!-- SECTION 6. Tab 3: Project Portfolio                                      -->
+                    <!-- ======================================================================== -->
                     <IconTabFilter text="Projects" icon="sap-icon://folder-blank">
                         <VBox class="tableWrapper">
                             <HBox justifyContent="SpaceBetween" alignItems="Center" class="tableHeaderBar">
@@ -256,6 +299,9 @@
 
                     
 
+                    <!-- ======================================================================== -->
+                    <!-- SECTION 7. Tab 4: Project WBS (Hidden Planning Tab)                      -->
+                    <!-- ======================================================================== -->
                     <IconTabFilter text="Project WBS" key="wbs" icon="sap-icon://org-chart" visible="false">
                         <VBox class="tableWrapper sapUiMediumMarginTop">
                             <VBox class="kpiCard sapUiSmallMarginBottom" style="padding: 1rem;">
@@ -334,6 +380,9 @@
                         </VBox>
                     </IconTabFilter>
 
+                    <!-- ======================================================================== -->
+                    <!-- SECTION 8. Tab 5: Timeline / Gantt Chart (Hidden Planning Tab)           -->
+                    <!-- ======================================================================== -->
                     <IconTabFilter text="Timeline" key="timeline" icon="sap-icon://calendar" visible="false">
                         <VBox class="tableWrapper sapUiMediumMarginTop">
                             <VBox class="kpiCard sapUiSmallMarginBottom" style="padding: 1.5rem 1.5rem 0 1.5rem; border-radius: 6px;">
@@ -487,6 +536,9 @@
                         </VBox>
                     </IconTabFilter>
 
+                    <!-- ======================================================================== -->
+                    <!-- SECTION 9. Tab 6: My Timesheet (Employee Workspace)                      -->
+                    <!-- ======================================================================== -->
                     <IconTabFilter text="My Timesheet" key="employees" icon="sap-icon://employee">
                         <VBox class="tableWrapper sapUiMediumMarginTop">
                             <VBox class="kpiCard sapUiSmallMarginBottom" style="padding: 1rem;">
@@ -678,6 +730,9 @@
                         </VBox>
                     </IconTabFilter>
 
+                    <!-- ======================================================================== -->
+                    <!-- SECTION 10. Tab 7: E-Diary (Read-Only Reporting Data)                    -->
+                    <!-- ======================================================================== -->
                     <IconTabFilter text="E-Diary" key="ediary" icon="sap-icon://time-entry-request">
                         <VBox class="tableWrapper sapUiMediumMarginTop">
                             <!-- Filters -->
@@ -808,6 +863,9 @@
                         </VBox>
                     </IconTabFilter>
 
+                    <!-- ======================================================================== -->
+                    <!-- SECTION 11. Tab 8: Tickets Allocation                                    -->
+                    <!-- ======================================================================== -->
                     <IconTabFilter text="Tickets Allocation" key="tickets" icon="sap-icon://sys-monitor">
                         <VBox class="tableWrapper sapUiMediumMarginTop">
                             <!-- Header Toolbar -->

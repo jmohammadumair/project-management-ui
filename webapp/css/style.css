@@ -1,3 +1,25 @@
+/* ============================================================================
+ * style.css — Application Stylesheet
+ * TABLE OF CONTENTS (Section Navigation Index)
+ * ============================================================================
+ *   1. Page Shell, Top Bar & Sub-Header....................... Line   20
+ *   2. Primary & Action Buttons............................... Line   71
+ *   3. Main Tabs, Tables, Panels & Status Pills............... Line  103
+ *   4. KPI Summary Cards...................................... Line  198
+ *   5. Filters, Text Utilities & Role/Allocation Pills........ Line  259
+ *   6. Dialogs, Footers & Form Controls....................... Line  321
+ *   7. Resource Dialog Role Checkboxes........................ Line  472
+ *   8. Allocation Dialog & Resource Slots..................... Line  523
+ *   9. Stacked Resource Allocation Bar Chart.................. Line  614
+ *   10. Responsive Tables, E-Diary Table & Media Queries...... Line  670
+ *   11. Manage Templates Layout, Library, Phase & Task Cards.. Line  828
+ *   12. WBS Inline Editing Controls........................... Line 1010
+ *   13. Timeline / Gantt Chart Grid & Bars.................... Line 1062
+ * ============================================================================ */
+
+/* ============================================================================
+   SECTION 1. Page Shell, Top Bar & Sub-Header
+   ============================================================================ */
 /* General Background */
 .customPageBackground {
     background-color: #f3f4f6 !important;
@@ -46,6 +68,9 @@
     margin-top: 0.25rem;
 }
 
+/* ============================================================================
+   SECTION 2. Primary & Action Buttons
+   ============================================================================ */
 /* The big Allocate / Save Button */
 .customPrimaryBtn .sapMBtnInner {
     background-color: #0070f2 !important;
@@ -75,6 +100,9 @@
     background-color: #005cc8 !important;
 }
 
+/* ============================================================================
+   SECTION 3. Main Tabs, Tables, Panels & Status Pills
+   ============================================================================ */
 /* Tabs & Tables */
 .customContentArea {
     padding: 1.5rem;
@@ -167,6 +195,9 @@
     white-space: nowrap !important;
 }
 
+/* ============================================================================
+   SECTION 4. KPI Summary Cards
+   ============================================================================ */
 /* --- KPI Cards --- */
 .kpiContainer {
     gap: 1rem;
@@ -225,6 +256,9 @@
     color: #ef4444 !important;
 }
 
+/* ============================================================================
+   SECTION 5. Filters, Text Utilities & Role/Allocation Pills
+   ============================================================================ */
 /* Filters */
 .filterBox {
     background: white;
@@ -284,6 +318,9 @@
     color: #4338ca !important;
 }
 
+/* ============================================================================
+   SECTION 6. Dialogs, Footers & Form Controls
+   ============================================================================ */
 /* --- Dialog Specific Styling --- */
 
 /* FIX: Make footer fully visible, remove grey lines/shadows, ensure buttons never clipped */
@@ -432,6 +469,9 @@
     overflow: visible !important;
 }
 
+/* ============================================================================
+   SECTION 7. Resource Dialog Role Checkboxes
+   ============================================================================ */
 /* --- Resource Dialog Roles Container --- */
 .rolesCheckboxContainer {
     background-color: #f9fafb;
@@ -480,6 +520,9 @@
     border-color: #0070f2 !important;
 }
 
+/* ============================================================================
+   SECTION 8. Allocation Dialog & Resource Slots
+   ============================================================================ */
 /* --- Allocation Dialog Styling --- */
 .slotsOuterContainer {
     border: 1px solid #d1d5db;
@@ -568,6 +611,9 @@
     text-align: center;
 }
 
+/* ============================================================================
+   SECTION 9. Stacked Resource Allocation Bar Chart
+   ============================================================================ */
 /* --- Fixed Timeline Chart Styling --- */
 .timelineBarBg {
     display: flex !important;
@@ -621,6 +667,9 @@
     line-height: 1 !important;
 }
 
+/* ============================================================================
+   SECTION 10. Responsive Tables, E-Diary Table & Media Queries
+   ============================================================================ */
 /* =============================================
    RESPONSIVE: Mobile & Tablet Adjustments
    ============================================= */
@@ -776,6 +825,9 @@
     }
 }
 
+/* ============================================================================
+   SECTION 11. Manage Templates Layout, Library, Phase & Task Cards
+   ============================================================================ */
 /* Template Custom Input */
 .customTemplateInput .sapMInputBaseInner {
     font-size: 1.25rem !important;
@@ -955,6 +1007,9 @@
     color: #ef4444 !important;
 }
 
+/* ============================================================================
+   SECTION 12. WBS Inline Editing Controls
+   ============================================================================ */
 /* --- WBS & Timeline Styles --- */
 .transparentInput .sapMInputBaseInner {
     border: 1px solid transparent !important;
@@ -1004,6 +1059,9 @@
     background-color: #0f766e !important;
 }
 
+/* ============================================================================
+   SECTION 13. Timeline / Gantt Chart Grid & Bars
+   ============================================================================ */
 /* Timeline specific */
 .activeTimelineTab .sapMBtnInner {
     border-bottom: 2px solid #000000 !important;
